@@ -114,9 +114,13 @@ jobs:
             -DDPDFNET_DATA_DESTINATION=data
           cmake --build build
 
-      # libobs needs an X display to start, even for audio-only tests.
+      # libobs needs an X display to start, even for audio-only tests. The
+      # telemetry test takes itself offline in a user namespace, which
+      # Ubuntu's AppArmor policy blocks by default.
       - name: Test
-        run: xvfb-run -a ctest --test-dir build --output-on-failure
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          xvfb-run -a ctest --test-dir build --output-on-failure
 
       - name: Check the install
         if: matrix.name == 'release'

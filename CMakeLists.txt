@@ -401,6 +401,20 @@ if(DPDFNET_BUILD_TESTS)
     set_tests_properties(installed-module PROPERTIES
       FIXTURES_REQUIRED dpdfnet-install)
     list(APPEND dpdfnet_test_names installed-module)
+
+    # The macOS and Linux runtimes upload telemetry unless told not to. The
+    # Windows one does not, which scripts/build-windows-msvc.ps1 checks.
+    if(NOT WIN32)
+      add_test(NAME telemetry-off COMMAND "${CMAKE_COMMAND}"
+        "-DMODULE_TEST=$<TARGET_FILE:dpdfnet-module-test>"
+        "-DMODULE=${test_install}/${DPDFNET_PLUGIN_DESTINATION}/$<TARGET_FILE_NAME:obs-dpdfnet>"
+        "-DDATA=${test_install}/${DPDFNET_DATA_DESTINATION}"
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/telemetry-test"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/telemetry-test.cmake"
+      )
+      set_tests_properties(telemetry-off PROPERTIES
+        FIXTURES_REQUIRED dpdfnet-install)
+    endif()
   endif()
 
   if(WIN32)
