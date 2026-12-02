@@ -81,6 +81,7 @@ constexpr ContractCase kCases[] = {
     {"runtime_delayed_nonfinite_spectrum_output.onnx", nullptr},
     {"runtime_growing_spectrum_output.onnx", nullptr},
     {"runtime_loud_tone_output.onnx", nullptr},
+    {"runtime_delayed_loud_tone_output.onnx", nullptr},
 };
 
 void run_model(const std::filesystem::path &path) {

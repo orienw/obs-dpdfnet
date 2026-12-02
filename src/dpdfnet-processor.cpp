@@ -236,6 +236,15 @@ double spectrum_energy(const float *spec, size_t size) {
     energy += static_cast<double>(spec[i]) * spec[i];
   return energy;
 }
+
+// The largest output spectrum energy a working model produces after inputs
+// whose loudest energy was loudest_input.
+double max_output_energy(double loudest_input, size_t n_fft) {
+  const double loud_norm =
+      LOUD_NORM_PER_FFT_SAMPLE * static_cast<double>(n_fft);
+  return std::max(MAX_MODEL_GAIN * MAX_MODEL_GAIN * loudest_input,
+                  loud_norm * loud_norm);
+}
 } // namespace
 
 float dpdfnet_db_to_amp(double db) {
@@ -269,6 +278,12 @@ DpdfnetModelBundle prepare_dpdfnet_model(const std::string &path) {
   std::fill_n(bundle.model->input_spectrum(), bundle.model->spectrum_size(),
               0.0f);
   bundle.model->enhance();
+  // The same check live audio gets, so a model that is loud on silence is
+  // refused before it replaces the active one.
+  if (spectrum_energy(bundle.model->output_spectrum(),
+                      bundle.model->spectrum_size()) >
+      max_output_energy(0.0, static_cast<size_t>(bundle.model->n_fft())))
+    throw std::runtime_error("DPDFNet model output far exceeded its input");
   bundle.model->reset();
   bundle.stft = std::make_unique<StreamingStft>(bundle.model->n_fft(),
                                                 bundle.model->hop_size());
@@ -691,11 +706,8 @@ void DpdfnetProcessor::process_available_hops(size_t &processed_hops,
       model_->enhance();
       const double loudest_input =
           *std::max_element(input_energies_.begin(), input_energies_.end());
-      const double loud_norm =
-          LOUD_NORM_PER_FFT_SAMPLE * static_cast<double>(window_size);
       if (spectrum_energy(enhanced_spec, spec_n) >
-          std::max(MAX_MODEL_GAIN * MAX_MODEL_GAIN * loudest_input,
-                   loud_norm * loud_norm))
+          max_output_energy(loudest_input, window_size))
         throw std::runtime_error("DPDFNet model output far exceeded its input");
     }
     float *delayed_spec = realtime_.noisy_history.empty()

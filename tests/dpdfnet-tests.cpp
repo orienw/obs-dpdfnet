@@ -1482,7 +1482,8 @@ void test_output_storage_survives_format_update(const std::string &model_path) {
 
 void test_model_activation_probe(const std::filesystem::path &fixtures) {
   for (const char *name :
-       {"nonfinite_spectrum_output.onnx", "nonfinite_state_output.onnx"}) {
+       {"nonfinite_spectrum_output.onnx", "nonfinite_state_output.onnx",
+        "runtime_loud_tone_output.onnx"}) {
     bool rejected = false;
     try {
       prepare_dpdfnet_model((fixtures / name).string());
@@ -1491,10 +1492,15 @@ void test_model_activation_probe(const std::filesystem::path &fixtures) {
     }
     require(rejected, std::string("activation probe accepted ") + name);
   }
-  const auto runtime_failure = prepare_dpdfnet_model(
-      (fixtures / "runtime_nonfinite_spectrum_output.onnx").string());
-  require(runtime_failure.model != nullptr,
-          "activation probe rejected the runtime-only failure fixture");
+  for (const char *name : {"runtime_nonfinite_spectrum_output.onnx",
+                           "runtime_delayed_loud_tone_output.onnx"}) {
+    const auto runtime_failure =
+        prepare_dpdfnet_model((fixtures / name).string());
+    require(runtime_failure.model != nullptr,
+            std::string("activation probe rejected the runtime-only "
+                        "failure fixture ") +
+                name);
+  }
 }
 
 void test_resampled_stream(const std::filesystem::path &fixtures,
@@ -2041,15 +2047,19 @@ void test_output_check_on_silent_input(const std::filesystem::path &fixtures) {
   // A tone at 10 in one bin, about -35 dBFS, whatever the input.
   DpdfnetProcessor quiet =
       make_processor((fixtures / "valid_constant_tone.onnx").string());
-  // The same tone at 1000, about 5 dB over full scale.
-  DpdfnetProcessor loud =
-      make_processor((fixtures / "runtime_loud_tone_output.onnx").string());
+  // The same tone at 1000, about 5 dB over full scale, from its second hop.
+  // A model loud from the first is refused before it is activated.
+  DpdfnetProcessor loud = make_processor(
+      (fixtures / "runtime_delayed_loud_tone_output.onnx").string());
   for (uint64_t index = 0; index < 10; ++index) {
     packet.timestamp = NS_PER_SECOND + index * 20'000'000;
     require(quiet.process(packet).event == DpdfnetEvent::None,
             "a quiet residual on silent input was treated as a fault");
   }
   packet.timestamp = NS_PER_SECOND;
+  require(loud.process(packet).event == DpdfnetEvent::None,
+          "the first hop of the late loud model failed");
+  packet.timestamp += 20'000'000;
   const auto result = loud.process(packet);
   require(result.event == DpdfnetEvent::ProcessingFailure &&
               result.disposition == DpdfnetDisposition::Passthrough &&

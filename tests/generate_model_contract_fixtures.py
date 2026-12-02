@@ -150,6 +150,10 @@ CASES = (
         "runtime_loud_tone_output",
         {"output_tone": True, "tone_level": 1000.0},
     ),
+    Case(
+        "runtime_delayed_loud_tone_output",
+        {"loud_tone_after_hops": 1},
+    ),
 )
 
 
@@ -168,6 +172,14 @@ def constant_node(name: str, output: str, element_type: int, shape: tuple):
     return helper.make_node("Constant", [], [output], value=tensor)
 
 
+def tone_tensor(element_type: int, spec_shape: tuple, spectrum_size: int,
+                level: float) -> onnx.TensorProto:
+    # A 1 kHz bin at a fixed level, whatever the input.
+    values = [0.0] * spectrum_size
+    values[2 * 20] = level
+    return helper.make_tensor("tone", element_type, list(spec_shape), values)
+
+
 def make_fixture(path: Path, **options) -> None:
     spec_shape = options.get("spec_shape", (1, 1, 481, 2))
     delay_hops = options.get("delay_hops", 0)
@@ -182,7 +194,10 @@ def make_fixture(path: Path, **options) -> None:
     output_count = options.get("output_count", 2)
     nonfinite_after_hops = options.get("nonfinite_after_hops")
     gain_per_hop = options.get("gain_per_hop")
-    counts_hops = bool(nonfinite_after_hops or gain_per_hop)
+    loud_tone_after_hops = options.get("loud_tone_after_hops")
+    counts_hops = bool(
+        nonfinite_after_hops or gain_per_hop or loud_tone_after_hops
+    )
 
     if options.get("arbitrary_names"):
         spec_in, state_in = "spectral_data", "memory_in"
@@ -280,6 +295,18 @@ def make_fixture(path: Path, **options) -> None:
                     "Where", ["late", "nan_spectrum", spec_in], [spec_out]
                 ),
             ])
+        elif loud_tone_after_hops:
+            # Passes its input through, then the loud tone from the hop after.
+            last = helper.make_tensor(
+                "last_quiet", element_type, [1], [loud_tone_after_hops - 1.0]
+            )
+            tone = tone_tensor(element_type, spec_shape, spectrum_size, 1000.0)
+            nodes.extend([
+                helper.make_node("Constant", [], ["last_quiet"], value=last),
+                helper.make_node("Greater", [state_in, "last_quiet"], ["late"]),
+                helper.make_node("Constant", [], ["tone"], value=tone),
+                helper.make_node("Where", ["late", "tone", spec_in], [spec_out]),
+            ])
         else:
             base = helper.make_tensor(
                 "gain_per_hop", element_type, [1], [gain_per_hop]
@@ -290,10 +317,10 @@ def make_fixture(path: Path, **options) -> None:
                 helper.make_node("Mul", [spec_in, "gain"], [spec_out]),
             ])
     elif options.get("output_tone"):
-        # A 1 kHz bin at a fixed level, whatever the input.
-        values = [0.0] * spectrum_size
-        values[2 * 20] = options.get("tone_level", 10.0)
-        tone = helper.make_tensor("tone", element_type, list(spec_shape), values)
+        tone = tone_tensor(
+            element_type, spec_shape, spectrum_size,
+            options.get("tone_level", 10.0),
+        )
         nodes = [helper.make_node("Constant", [], [spec_out], value=tone)]
     else:
         nodes = [helper.make_node("Identity", [spec_in], [spec_out])]
