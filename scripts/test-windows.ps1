@@ -226,9 +226,9 @@ python (Join-Path $Root "tests\quality-benchmark-tests.py") `
 if ($LASTEXITCODE -ne 0) { throw "Quality benchmark WAV validation failed" }
 
 # Install a copy with the release installer and load it the way OBS does.
-# OBS searches a plugin's own folder and the application folder for its
-# DLLs, so the test runs from a folder of its own and the runtime can only
-# come from the installed bin directory.
+# OBS searches a plugin's own folder, the application folder, and PATH for
+# its DLLs, so the test runs from a folder of its own with the build output
+# off PATH, and the runtime can only come from the installed bin directory.
 $ModuleTestRoot = Join-Path $Root "build\msvc\module-test"
 if (Test-Path -LiteralPath $ModuleTestRoot) {
     Remove-Item -Recurse -Force -LiteralPath $ModuleTestRoot
@@ -242,6 +242,7 @@ New-Item -ItemType Directory -Force -Path $ModuleTestPlugin, $ModuleTestRunner |
     -PluginRoot $ModuleTestPlugin
 $ModuleTestExecutable = Join-Path $ModuleTestRunner "dpdfnet-module-test.exe"
 Copy-Item (Join-Path $OutputDir "dpdfnet-module-test.exe") -Destination $ModuleTestExecutable
+$env:PATH = "$ObsBin;$BasePath"
 Write-Host "Running dpdfnet-module-test"
 & $ModuleTestExecutable `
     (Join-Path $ModuleTestPlugin "bin\64bit\obs-dpdfnet.dll") `
@@ -262,7 +263,7 @@ if ($MinimumObsInstallDir) {
     if ($MinimumObsVersion -cne $Provenance.obsVersion) {
         throw "The minimum OBS runtime is $MinimumObsVersion, but the plugin was built against OBS $($Provenance.obsVersion)."
     }
-    $env:PATH = "$OutputDir;$MinimumObsBin;$BasePath"
+    $env:PATH = "$MinimumObsBin;$BasePath"
     Write-Host "Running dpdfnet-module-test on OBS $MinimumObsVersion"
     & $ModuleTestExecutable `
         (Join-Path $ModuleTestPlugin "bin\64bit\obs-dpdfnet.dll") `
@@ -270,9 +271,9 @@ if ($MinimumObsInstallDir) {
     if ($LASTEXITCODE -ne 0) {
         throw "dpdfnet-module-test failed on OBS $MinimumObsVersion with exit code $LASTEXITCODE"
     }
-    $env:PATH = "$OutputDir;$ObsBin;$BasePath"
     $MinimumObsRecord = @("obs_minimum_runtime_version=$MinimumObsVersion")
 }
+$env:PATH = "$OutputDir;$ObsBin;$BasePath"
 
 @(
     "source_commit=$BuiltCommit",

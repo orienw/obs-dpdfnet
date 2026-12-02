@@ -13,6 +13,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$Version,
     [string]$ObsInstallDir = "C:\Program Files\obs-studio",
+    # The OBS the plugin was built against, to check that it loads there too.
+    [string]$MinimumObsInstallDir = "",
     [string]$ObsVersion = "",
     [string]$OnnxRuntimeVersion = "",
     [string]$Repo = "orienw/obs-dpdfnet",
@@ -105,6 +107,7 @@ if (-not $SkipBuild) {
 # test binaries and a dirty source tree before any files enter release staging.
 & (Join-Path $PSScriptRoot "test-windows.ps1") `
     -ObsInstallDir $ObsInstallDir `
+    -MinimumObsInstallDir $MinimumObsInstallDir `
     -Configuration $Configuration `
     -RequireCleanProvenance
 

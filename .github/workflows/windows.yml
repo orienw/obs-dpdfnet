@@ -117,6 +117,7 @@ jobs:
           ./scripts/release-windows.ps1 `
             -Version $DpdfnetDefaultPluginVersion `
             -ObsInstallDir $env:OBS_INSTALL_DIR `
+            -MinimumObsInstallDir $env:OBS_MINIMUM_INSTALL_DIR `
             -SkipBuild
 
       - name: Upload release candidate
