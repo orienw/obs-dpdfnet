@@ -20,8 +20,8 @@
 #include <vector>
 
 namespace {
-// Cross-platform runs agree to about 1e-6. The ONNX Runtime fault that broke
-// Macs with SME was 40% off or worse.
+// Runs on Arm, with or without SME, agree with x64 to about 1e-5. The ONNX
+// Runtime fault that broke Macs with SME was 40% off or worse.
 constexpr double MAX_RELATIVE_ERROR = 1e-3;
 constexpr double MAX_SAMPLE_ERROR = 2e-3;
 constexpr int SAMPLE_RATE = 48000;
