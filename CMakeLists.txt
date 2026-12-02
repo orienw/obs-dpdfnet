@@ -342,6 +342,22 @@ if(DPDFNET_BUILD_TESTS)
   endif()
   dpdfnet_copy_runtime_dependencies(dpdfnet-model-contract-test)
 
+  add_executable(dpdfnet-reference-check
+    tools/reference-check.cpp
+    src/dpdfnet-model.cpp
+    src/stft.cpp
+  )
+  target_link_libraries(dpdfnet-reference-check PRIVATE
+    ONNXRuntime::ONNXRuntime
+    ${DPDFNET_KISSFFT_TARGET}
+  )
+  if(DPDFNET_PLATFORM_COMPILE_DEFINITIONS)
+    target_compile_definitions(dpdfnet-reference-check PRIVATE
+      ${DPDFNET_PLATFORM_COMPILE_DEFINITIONS}
+    )
+  endif()
+  dpdfnet_copy_runtime_dependencies(dpdfnet-reference-check)
+
   add_test(NAME model-contract COMMAND dpdfnet-model-contract-test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/model-contract"
     "${CMAKE_CURRENT_SOURCE_DIR}/models/dpdfnet8_48khz_hr.onnx"
@@ -355,6 +371,10 @@ if(DPDFNET_BUILD_TESTS)
   add_test(NAME filter-integration COMMAND obs-dpdfnet-filter-tests
     "${CMAKE_CURRENT_SOURCE_DIR}/models/dpdfnet8_48khz_hr.onnx"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/model-contract"
+  )
+  add_test(NAME speech-reference COMMAND dpdfnet-reference-check
+    "${CMAKE_CURRENT_SOURCE_DIR}/models"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/speech-reference"
   )
   set(dpdfnet_test_names processor filter-integration)
 
@@ -437,7 +457,8 @@ endif()
 foreach(target obs-dpdfnet dpdfnet-model-smoke dpdfnet-stream-dump
                dpdfnet-quality-benchmark dpdfnet-processor-benchmark
                obs-dpdfnet-tests obs-dpdfnet-filter-tests
-               dpdfnet-model-contract-test dpdfnet-module-test)
+               dpdfnet-model-contract-test dpdfnet-module-test
+               dpdfnet-reference-check)
   if(TARGET ${target})
     target_compile_options(${target} PRIVATE ${dpdfnet_warning_options})
     set_property(TARGET ${target} PROPERTY

@@ -16,6 +16,19 @@ directory.
     `models/manifest.json`.
   - License text: `LICENSES/Apache-2.0.txt`
 
+## Test Data
+
+Not part of the plugin.
+
+- A two-second speech excerpt from `Ceva-IP/DPDFNet_EvalSet`, Apache-2.0, and
+  the bundled models' output on it, used by `tools/reference-check.cpp`.
+  - Source: `Noisy/arabic_airport_snr0_rt60none_0_mixture_noisy.wav` at
+    revision `24866d8ae065f0518aef0f5f0c6200f31166af98` of
+    `https://huggingface.co/datasets/Ceva-IP/DPDFNet_EvalSet`, from 45 seconds,
+    as 16 kHz 16-bit little-endian PCM.
+  - Files: `tests/fixtures/speech-reference/`
+  - License text: `LICENSES/Apache-2.0.txt`
+
 ## Downloaded Dependencies
 
 - OBS Studio development headers and runtime APIs, GPL-2.0-or-later.

@@ -148,3 +148,64 @@ jobs:
           # Nothing more and nothing less than the expected files.
           (cd install && find . -type f -o -type l | LC_ALL=C sort) > installed-files.txt
           diff tests/linux-install-files.txt installed-files.txt
+
+  # ONNX Runtime switches to other kernels on Arm CPUs with SME, such as
+  # Apple's M4, and those once broke a release there. No hosted runner has
+  # SME, so the reference check also runs on an emulated CPU with it, which
+  # reproduced both that fault and its fix in ONNX Runtime 1.32.0.
+  sme-emulation:
+    runs-on: ubuntu-24.04-arm
+    env:
+      ONNXRUNTIME_VERSION: 1.32.0
+      ONNXRUNTIME_SHA256: 81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check pinned version
+        run: |
+          if ! grep -qxF "\$DpdfnetDefaultOnnxRuntimeVersion = \"$ONNXRUNTIME_VERSION\"" \
+              scripts/dependency-versions.ps1; then
+            echo "ONNXRUNTIME_VERSION differs from scripts/dependency-versions.ps1"
+            exit 1
+          fi
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ libobs-dev qemu-user
+
+      - name: Download ONNX Runtime
+        run: |
+          archive="onnxruntime-linux-aarch64-$ONNXRUNTIME_VERSION.tgz"
+          curl -fsSL -o "$archive" \
+            "https://github.com/microsoft/onnxruntime/releases/download/v$ONNXRUNTIME_VERSION/$archive" ||
+            curl -fsSL -o "$archive" \
+              "https://registry.npmmirror.com/-/binary/onnxruntime/v$ONNXRUNTIME_VERSION/$archive"
+          echo "$ONNXRUNTIME_SHA256  $archive" | sha256sum -c -
+          tar -xzf "$archive"
+          echo "ONNXRUNTIME_ROOT=$PWD/onnxruntime-linux-aarch64-$ONNXRUNTIME_VERSION" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DDPDFNET_WARNINGS_AS_ERRORS=ON \
+            -DDPDFNET_BUILD_TESTS=ON
+          cmake --build build --target dpdfnet-reference-check
+
+      # An Apple M4 has SME with 512-bit vectors and no SVE.
+      - name: Check on an emulated CPU with SME
+        run: |
+          cpu=max,sve=off,sme-default-vector-length=64
+          # Programs on the emulated CPU see SME (bit 23 of AT_HWCAP2).
+          qemu-aarch64 -cpu "$cpu" /usr/bin/python3 -c '
+          import ctypes, sys
+          getauxval = ctypes.CDLL(None).getauxval
+          getauxval.restype = ctypes.c_ulong
+          getauxval.argtypes = [ctypes.c_ulong]
+          sys.exit(0 if getauxval(26) >> 23 & 1 else "no SME")'
+          build/dpdfnet-reference-check models tests/fixtures/speech-reference
+          qemu-aarch64 -cpu "$cpu" build/dpdfnet-reference-check \
+            models tests/fixtures/speech-reference
