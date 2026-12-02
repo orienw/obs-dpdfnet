@@ -39,8 +39,12 @@ function(run_module_test home telemetry_setting)
   else()
     set(setting ORT_DISABLE_TELEMETRY=${telemetry_setting})
   endif()
+  # ONNX Runtime also keeps telemetry off on CI systems it recognizes, which
+  # would make both runs pass for the wrong reason.
   execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env --unset=XDG_CACHE_HOME HOME=${home}
+            --unset=CI --unset=GITHUB_ACTIONS --unset=JENKINS_URL
+            --unset=TF_BUILD --unset=TRAVIS
             ${setting} ${offline} "${MODULE_TEST}" "${MODULE}" "${DATA}"
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE output)
   if(NOT result EQUAL 0)
