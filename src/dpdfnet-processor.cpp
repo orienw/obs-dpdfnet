@@ -729,6 +729,8 @@ void DpdfnetProcessor::process_available_hops(size_t &processed_hops,
       --warmup_hops_;
       realtime_.input_mono.pop(hop_size);
       ++processed_hops;
+      if (run_model)
+        count_clean_hop();
       continue;
     }
     stft_->synthesis(enhanced_spec, realtime_.enhanced_hop);
@@ -755,6 +757,19 @@ void DpdfnetProcessor::process_available_hops(size_t &processed_hops,
     realtime_.input_mono.pop(hop_size);
     ++processed_hops;
     emitted_since_reset_ = true;
+    if (run_model)
+      count_clean_hop();
+  }
+}
+
+// Counts a hop the model ran once it has fully gone through, so it counts even
+// when a later hop in the same callback fails.
+void DpdfnetProcessor::count_clean_hop() {
+  if (!consecutive_failures_)
+    return;
+  if (++healthy_hops_ >= recovery_hops_) {
+    consecutive_failures_ = 0;
+    process_error_reported_ = false;
   }
 }
 
@@ -918,9 +933,7 @@ bool DpdfnetProcessor::disable_for_realtime_overload(const char *message) {
     return false;
 
   disable_reason_ = DpdfnetDisableReason::RealtimeOverload;
-  consecutive_failures_ = 0;
-  process_error_reported_ = false;
-  std::snprintf(last_error_.data(), last_error_.size(), "%s", message);
+  std::snprintf(overload_error_.data(), overload_error_.size(), "%s", message);
   return true;
 }
 
@@ -929,9 +942,7 @@ bool DpdfnetProcessor::resume_after_overload() {
     return false;
 
   disable_reason_ = DpdfnetDisableReason::None;
-  consecutive_failures_ = 0;
-  process_error_reported_ = false;
-  last_error_.fill(0);
+  overload_error_.fill(0);
   // The model kept running through an unfinished fade-out, so it continues in
   // place. Otherwise it restarts without the audio already in its delay line,
   // and its first output_delay_hops outputs are replaced with the noisy
@@ -1034,13 +1045,6 @@ DpdfnetProcessor::process_packet(const DpdfnetAudioPacket &audio) {
   size_t inference_hops = 0;
   try {
     process_available_hops(processed_hops, inference_hops);
-    if (consecutive_failures_) {
-      healthy_hops_ += inference_hops;
-      if (healthy_hops_ >= recovery_hops_) {
-        consecutive_failures_ = 0;
-        process_error_reported_ = false;
-      }
-    }
   } catch (const std::exception &ex) {
     // The work done before the failure still took time on the audio thread.
     DpdfnetProcessResult failure = failure_result(ex.what());
@@ -1069,7 +1073,9 @@ DpdfnetProcessorState DpdfnetProcessor::state() const {
   result.oversized_packets = oversized_packets_;
   result.capacity_failures = capacity_failures_;
   result.timestamp_discontinuities = timestamp_discontinuities_;
-  result.last_error = last_error_;
+  result.last_error = disable_reason_ == DpdfnetDisableReason::RealtimeOverload
+                          ? overload_error_
+                          : last_error_;
   if (model_) {
     result.model_rate = model_->sample_rate();
     result.n_fft = model_->n_fft();

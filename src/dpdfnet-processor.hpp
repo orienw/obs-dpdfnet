@@ -233,6 +233,7 @@ private:
   DpdfnetProcessResult process_packet(const DpdfnetAudioPacket &audio);
   bool push_input(const DpdfnetAudioPacket &audio);
   void process_available_hops(size_t &processed_hops, size_t &inference_hops);
+  void count_clean_hop();
   DpdfnetProcessResult pop_output_packet(size_t processed_hops);
   DpdfnetProcessResult failure_result(const char *message);
   DpdfnetProcessResult capacity_failure_result(uint32_t frames, bool oversized);
@@ -267,7 +268,8 @@ private:
   DpdfnetDisableReason disable_reason_ = DpdfnetDisableReason::None;
   bool capacity_recovery_pending_ = false;
   unsigned consecutive_failures_ = 0;
-  // Hops the model ran since the last failure, and how many clear it.
+  // Hops the model ran cleanly since the last failure, and how many clear it.
+  // An overload pause leaves both, and the failure count, as they are.
   size_t healthy_hops_ = 0;
   size_t recovery_hops_ = 1;
   // The squared norm of the input spectrum of each recent hop.
@@ -281,6 +283,8 @@ private:
   bool discontinuity_pending_ = false;
   std::array<char, 256> discontinuity_message_ = {};
   std::array<char, 256> last_error_ = {};
+  // Reported in place of last_error_ while an overload pause lasts.
+  std::array<char, 256> overload_error_ = {};
 
   DpdfnetControls controls_;
   float attenuation_alpha_ = 0.0630957f;

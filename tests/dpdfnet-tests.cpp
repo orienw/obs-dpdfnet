@@ -1920,6 +1920,83 @@ void test_paused_hops_do_not_clear_failures(
           "hops without the model cleared a failure");
 }
 
+// A clean hop counts toward the recovery even when a later hop in the same
+// callback fails, so the count does not depend on where packets split.
+void test_recovery_counts_each_hop(const std::filesystem::path &fixtures) {
+  // Passes silence through and fails inference on anything else.
+  DpdfnetProcessor processor = make_processor(
+      (fixtures / "runtime_nonfinite_spectrum_output.onnx").string());
+  std::vector<float> silence(960, 0.0f);
+  std::vector<float> tone(960, 0.1f);
+  // Silent through its first hop, tone in its second.
+  std::vector<float> late_tone(960, 0.0f);
+  std::fill(late_tone.begin() + 480, late_tone.end(), 0.1f);
+  DpdfnetAudioPacket packet;
+  packet.frames = 960;
+  uint64_t index = 0;
+  const auto feed = [&](const std::vector<float> &data) {
+    packet.data[0] = data.data();
+    packet.timestamp = NS_PER_SECOND + index++ * 20'000'000;
+    return processor.process(packet);
+  };
+  require(feed(tone).event == DpdfnetEvent::ProcessingFailure,
+          "the failing packet did not fail inference");
+  // The first packet after a failure yields one hop and the rest two each,
+  // so this is 999 clean hops.
+  for (int packets = 0; packets < 500; ++packets)
+    feed(silence);
+  require(processor.state().consecutive_failures == 1,
+          "999 clean hops cleared a failure");
+  // The first hop is the thousandth clean one, so the second hop's failure is
+  // a new first failure.
+  require(feed(late_tone).event == DpdfnetEvent::ProcessingFailure &&
+              processor.state().consecutive_failures == 1,
+          "a clean hop before a failure in the same packet was not counted");
+}
+
+// An overload pause neither forgives earlier failures nor reports them again,
+// so a third failure during a pause's fade-out still opens the circuit.
+void test_overload_keeps_failure_history(
+    const std::filesystem::path &fixtures) {
+  // Passes silence through and fails inference on anything else.
+  DpdfnetProcessor processor = make_processor(
+      (fixtures / "runtime_nonfinite_spectrum_output.onnx").string());
+  std::vector<float> silence(960, 0.0f);
+  std::vector<float> tone(960, 0.1f);
+  DpdfnetAudioPacket packet;
+  packet.frames = 960;
+  uint64_t index = 0;
+  const auto feed = [&](const std::vector<float> &data) {
+    packet.data[0] = data.data();
+    packet.timestamp = NS_PER_SECOND + index++ * 20'000'000;
+    return processor.process(packet);
+  };
+  require(feed(tone).event == DpdfnetEvent::ProcessingFailure,
+          "the first failing packet did not fail inference");
+  require(processor.disable_for_realtime_overload("test overload") &&
+              processor.snapshot().last_error == "test overload",
+          "an overload pause did not report its own message");
+  require(processor.resume_after_overload(), "overload pause did not close");
+  const auto snapshot = processor.snapshot();
+  require(snapshot.consecutive_failures == 1 &&
+              snapshot.last_error.find("non-finite") != std::string::npos,
+          "an overload pause cleared a failure");
+  require(feed(tone).event == DpdfnetEvent::None &&
+              processor.state().consecutive_failures == 2,
+          "a failure after an overload pause was reported again or not "
+          "counted");
+  // Clean output, so the pause fades out through the model.
+  for (int packets = 0; packets < 4; ++packets)
+    feed(silence);
+  require(processor.disable_for_realtime_overload("test overload"),
+          "the second overload pause did not open");
+  require(feed(tone).event == DpdfnetEvent::CircuitOpened,
+          "a third failure during an overload pause did not open the circuit");
+  require(!processor.resume_after_overload() &&
+              processor.snapshot().processing_disabled,
+          "an overload retry reopened a failed circuit");
+}
+
 // Output that grows away from the input is a fault. It is stopped at 8 times
 // the input, and repeating it opens the circuit.
 void test_runaway_output_opens_circuit(const std::filesystem::path &fixtures) {
@@ -2244,6 +2321,12 @@ int main(int argc, char **argv) {
                     [&] {
                       test_paused_hops_do_not_clear_failures(fixtures);
                     }) &&
+           passed;
+  passed = run_test("recovery counts each hop",
+                    [&] { test_recovery_counts_each_hop(fixtures); }) &&
+           passed;
+  passed = run_test("overload keeps failure history",
+                    [&] { test_overload_keeps_failure_history(fixtures); }) &&
            passed;
   passed = run_test("output check on silent input",
                     [&] { test_output_check_on_silent_input(fixtures); }) &&
