@@ -33,6 +33,7 @@ third_party/
 
 # Local audio/debug dumps
 *.f32
+!tests/fixtures/speech-reference/*.f32
 *.pcm
 *.wav
 

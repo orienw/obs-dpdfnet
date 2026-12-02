@@ -195,10 +195,11 @@ jobs:
             -DDPDFNET_BUILD_TESTS=ON
           cmake --build build --target dpdfnet-reference-check
 
-      # An Apple M4 has SME with 512-bit vectors and no SVE.
+      # An Apple M4 has SME with 512-bit vectors. It has no SVE, but this
+      # QEMU emulates SME only with SVE on.
       - name: Check on an emulated CPU with SME
         run: |
-          cpu=max,sve=off,sme-default-vector-length=64
+          cpu=max,sme-default-vector-length=64
           # Programs on the emulated CPU see SME (bit 23 of AT_HWCAP2).
           qemu-aarch64 -cpu "$cpu" /usr/bin/python3 -c '
           import ctypes, sys
