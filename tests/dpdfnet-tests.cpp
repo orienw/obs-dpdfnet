@@ -1503,6 +1503,22 @@ void test_model_activation_probe(const std::filesystem::path &fixtures) {
   }
 }
 
+// KissFFT allocates on every transform for a prime factor above 5, so those
+// sizes are refused.
+void test_stft_fft_sizes() {
+  for (int n_fft : {960, 1024, 8192})
+    StreamingStft stft(n_fft, n_fft / 2);
+  for (int n_fft : {980, 1022}) {
+    bool rejected = false;
+    try {
+      StreamingStft stft(n_fft, n_fft / 2);
+    } catch (const std::exception &) {
+      rejected = true;
+    }
+    require(rejected, "STFT accepted n_fft " + std::to_string(n_fft));
+  }
+}
+
 void test_resampled_stream(const std::filesystem::path &fixtures,
                            uint32_t sample_rate) {
   // An identity model leaves the resamplers as the only change to the audio.
@@ -2188,6 +2204,7 @@ int main(int argc, char **argv) {
   passed = run_test("model activation probe",
                     [&] { test_model_activation_probe(fixtures); }) &&
            passed;
+  passed = run_test("STFT FFT sizes", [&] { test_stft_fft_sizes(); }) && passed;
   passed = run_test("timestamp jump survives a failure",
                     [&] { test_discontinuity_survives_failure(fixtures); }) &&
            passed;

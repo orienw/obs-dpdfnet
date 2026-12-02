@@ -40,6 +40,16 @@ StreamingStft::StreamingStft(int n_fft, int hop_size)
   if (n_fft_ <= 0 || hop_size_ <= 0 || hop_size_ * 2 != n_fft_)
     throw std::runtime_error(
         "DPDFNet STFT requires a positive 50 percent overlap configuration");
+  // KissFFT allocates on every transform for prime factors above 5, which the
+  // audio thread cannot do.
+  int remaining = n_fft_;
+  for (int factor : {2, 3, 5}) {
+    while (remaining % factor == 0)
+      remaining /= factor;
+  }
+  if (remaining != 1)
+    throw std::runtime_error(
+        "DPDFNet STFT requires an n_fft with no prime factor above 5");
 
   forward_ = kiss_fftr_alloc(n_fft_, 0, nullptr, nullptr);
   inverse_ = kiss_fftr_alloc(n_fft_, 1, nullptr, nullptr);

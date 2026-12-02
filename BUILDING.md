@@ -163,5 +163,6 @@ A custom ONNX model must:
 
 - Expose the DPDFNet two-input, two-output `float32` tensor contract.
 - Declare integer `output_delay_hops` metadata from `0` to `16` (the model's spectral output delay, excluding STFT buffering and resampling).
+- Use an `n_fft` with no prime factor above 5, such as 960 or 1024. Other sizes make the FFT allocate memory on the audio thread.
 
 Models that violate the contract, or whose warm-up output on silence is non-finite or far too loud, are rejected, and the currently active model remains loaded.
