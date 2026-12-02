@@ -5,13 +5,13 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstdlib>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
 
 #ifdef __APPLE__
 #include <cerrno>
-#include <cstdlib>
 #include <xlocale.h>
 #endif
 
@@ -103,12 +103,27 @@ void DpdfnetModel::set_logger(OrtLoggingFunction logger) {
   onnxruntime_logger = logger;
 }
 
+bool DpdfnetModel::disable_telemetry() {
+#ifdef _WIN32
+  // The Windows build reports through ETW instead, which env() turns off.
+  return true;
+#else
+  return setenv("ORT_DISABLE_TELEMETRY", "1", 0) == 0;
+#endif
+}
+
 Ort::Env &DpdfnetModel::env() {
-  static Ort::Env instance =
-      onnxruntime_logger
-          ? Ort::Env(ORT_LOGGING_LEVEL_WARNING, "obs-dpdfnet",
-                     onnxruntime_logger, nullptr)
-          : Ort::Env(ORT_LOGGING_LEVEL_WARNING, "obs-dpdfnet");
+  static Ort::Env instance = [] {
+    // The plugin has already done this at load. Tools and tests have not.
+    disable_telemetry();
+    Ort::Env created =
+        onnxruntime_logger
+            ? Ort::Env(ORT_LOGGING_LEVEL_WARNING, "obs-dpdfnet",
+                       onnxruntime_logger, nullptr)
+            : Ort::Env(ORT_LOGGING_LEVEL_WARNING, "obs-dpdfnet");
+    created.DisableTelemetryEvents();
+    return created;
+  }();
   return instance;
 }
 

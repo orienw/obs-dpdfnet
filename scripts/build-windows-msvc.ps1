@@ -569,6 +569,19 @@ if ($OnnxRuntimeReportedVersion -cne $OnnxRuntimeVersion) {
     throw "onnxruntime_dpdfnet.dll reports version '$OnnxRuntimeReportedVersion', but this build requests $OnnxRuntimeVersion."
 }
 
+# The Windows runtime reports telemetry through ETW, which the plugin turns
+# off. The macOS and Linux runtimes upload it to Microsoft, and the plugin's
+# opt-out for that is not applied on Windows. Refuse a Windows runtime that
+# carries the uploader until it is.
+$Latin1 = [System.Text.Encoding]::GetEncoding(28591)
+$OnnxRuntimeText = $Latin1.GetString([System.IO.File]::ReadAllBytes($onnxDll))
+foreach ($Marker in @("ORT_DISABLE_TELEMETRY", "events.data.microsoft.com")) {
+    $WideMarker = $Latin1.GetString([System.Text.Encoding]::Unicode.GetBytes($Marker))
+    if ($OnnxRuntimeText.Contains($Marker) -or $OnnxRuntimeText.Contains($WideMarker)) {
+        throw "ONNX Runtime $OnnxRuntimeVersion for Windows contains Microsoft's telemetry uploader ('$Marker'). Extend DpdfnetModel::disable_telemetry() to Windows before using it."
+    }
+}
+
 # Bind release metadata to the exact outputs produced by this invocation.
 # source-commit.txt remains for older local reporting scripts, but release and
 # test gates require the complete, hash-bound JSON manifest below.

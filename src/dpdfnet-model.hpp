@@ -19,6 +19,12 @@ public:
   // effect only before the first model is created.
   static void set_logger(OrtLoggingFunction logger);
 
+  // Official ONNX Runtime builds for macOS and Linux send telemetry to
+  // Microsoft unless ORT_DISABLE_TELEMETRY is set when the first model is
+  // created. Sets it to 1 unless it is already set. Returns false if that
+  // failed.
+  static bool disable_telemetry();
+
   void reset() noexcept;
 
   // Run one hop. The caller fills input_spectrum() with the noisy spectrum

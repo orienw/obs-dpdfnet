@@ -21,6 +21,10 @@ void ORT_API_CALL log_onnxruntime(void *, OrtLoggingLevel severity,
 } // namespace
 
 bool obs_module_load(void) {
+  // Before any source can create a model, while OBS is still starting up.
+  if (!DpdfnetModel::disable_telemetry())
+    blog(LOG_WARNING,
+         "[obs-dpdfnet] could not turn off ONNX Runtime telemetry");
   DpdfnetModel::set_logger(log_onnxruntime);
   obs_register_source(&dpdfnet_filter_info);
   blog(LOG_INFO, "[obs-dpdfnet] loaded %s %s", PLUGIN_NAME, PLUGIN_VERSION);
