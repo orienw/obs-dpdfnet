@@ -74,7 +74,7 @@ shasum -a 256 obs-dpdfnet-<version>-macos-arm64.zip
 | Setting | Description |
 | --- | --- |
 | **Model** | `DPDFNet8` (default) sounds best. `DPDFNet2` uses less CPU. To load your own ONNX file, see [Custom models](BUILDING.md#custom-models). |
-| **Faster processing** | On by default. Uses less CPU and can sound slightly different. Turn it off to compare. Appears for the bundled models on Apple silicon, on x64 CPUs with AVX2 and FMA, and on Linux ARM64 CPUs with dot product instructions. |
+| **Faster processing** | On by default. Uses less CPU, but can sound slightly different. Appears for the bundled models on Apple silicon, on x64 CPUs with AVX2 and FMA, and on Linux ARM64 CPUs with dot product instructions. |
 | **Input channel** | Channel your microphone is on, usually `Input 1 / left`. `Mix all channels` averages them. Enhanced voice is sent to every output channel except LFE. |
 | **Suppression limit** | Maximum noise removed. Start at 24–30 dB and raise only if room noise is still obvious while you speak. 40 dB is aggressive; 60 dB is a diagnostic extreme. |
 | **Mix** | Blend of enhanced and original audio (`100%` = enhanced only). |
