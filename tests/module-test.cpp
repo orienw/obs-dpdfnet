@@ -38,14 +38,22 @@ char source_token;
 void *source_create(obs_data_t *, obs_source_t *) { return &source_token; }
 void source_destroy(void *) {}
 
-std::string summary_of(obs_source_t *filter) {
+std::string status_text(obs_source_t *filter, const char *property) {
   obs_properties_t *properties = obs_source_properties(filter);
   require(properties != nullptr, "filter returned no properties");
-  const char *text = obs_property_description(
-      obs_properties_get(properties, "status_summary"));
-  std::string summary = text ? text : "";
+  const char *text =
+      obs_property_description(obs_properties_get(properties, property));
+  std::string result = text ? text : "";
   obs_properties_destroy(properties);
-  return summary;
+  return result;
+}
+
+std::string summary_of(obs_source_t *filter) {
+  return status_text(filter, "status_summary");
+}
+
+std::string details_of(obs_source_t *filter) {
+  return status_text(filter, "status_info");
 }
 
 // A missing locale key comes back as the key itself, which starts with
@@ -107,15 +115,18 @@ void run(const char *module_path, const char *data_path) {
     require(properties != nullptr, "filter returned no properties");
     require_translated(properties);
     const bool fast_available =
-        obs_property_enabled(obs_properties_get(properties, "fast_mode"));
+        obs_property_visible(obs_properties_get(properties, "fast_mode"));
     obs_properties_destroy(properties);
 
     const std::string loaded = summary_of(filter);
-    require(loaded.rfind(fast_available ? "Active\nDPDFNet8, Ceva W7A8"
-                                        : "Active\nDPDFNet8, ONNX Runtime FP32",
-                         0) == 0,
+    require(loaded.rfind("Active\nDPDFNet8", 0) == 0,
             "default settings did not load the bundled DPDFNet8 model: " +
                 loaded);
+    const std::string engine = details_of(filter);
+    require(engine.find(fast_available ? "\nBackend: Ceva W7A8\n"
+                                       : "\nBackend: ONNX Runtime FP32\n") !=
+                std::string::npos,
+            "default settings did not select the expected engine: " + engine);
 
     obs_source_filter_add(source, filter);
     std::vector<float> left(PACKET_FRAMES), right(PACKET_FRAMES);
@@ -143,9 +154,10 @@ void run(const char *module_path, const char *data_path) {
     obs_data_set_bool(settings, "fast_mode", false);
     obs_source_update(filter, settings);
     obs_data_release(settings);
-    const auto selected = summary_of(filter);
-    require(selected.rfind("Active\nDPDFNet8, ONNX Runtime FP32", 0) == 0,
-            "turning off fast inference did not select FP32: " + selected);
+    const auto selected = details_of(filter);
+    require(selected.find("\nBackend: ONNX Runtime FP32\n") !=
+                std::string::npos,
+            "turning off faster processing did not select FP32: " + selected);
   } catch (...) {
     obs_source_filter_remove(source, filter);
     obs_source_release(filter);

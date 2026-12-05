@@ -43,6 +43,7 @@ def main():
             if error is None:
                 assert result.returncode == 0, result.stdout + result.stderr
                 assert f"frames={frames}\n" in result.stdout, result.stdout
+                assert "backend=ONNX Runtime FP32\n" in result.stdout, result.stdout
                 reference = (output / "clean-reference.wav").read_bytes()
                 assert len(reference) == 44 + frames * 4
             else:
@@ -67,6 +68,16 @@ def main():
         error = sum((tone[i] - enhanced[i]) ** 2 for i in range(30000, 47000))
         signal = sum(tone[i] ** 2 for i in range(30000, 47000))
         assert error / signal < 1e-6, "custom-rate output is not aligned with its reference"
+
+        # Ceva is selected in place of a model file, where this build and
+        # CPU have it.
+        ceva = subprocess.run(
+            [str(executable), "--ceva2", str(clean), str(noise), "5", str(root / "ceva")],
+            capture_output=True, text=True, timeout=30,
+        )
+        assert ceva.returncode == 77 or (
+            ceva.returncode == 0 and "backend=Ceva W7A8\n" in ceva.stdout
+        ), f"{ceva.returncode}\n{ceva.stdout}{ceva.stderr}"
 
         malformed = {
             "truncated-header": (valid_pcm[:10], "truncated WAV file"),

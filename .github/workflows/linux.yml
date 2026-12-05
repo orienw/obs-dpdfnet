@@ -47,17 +47,17 @@ jobs:
         env:
           OBS_SOURCE: ${{ matrix.obs }}
         run: |
-          obs_packages=(libobs-dev)
+          packages=(libobs-dev)
           if [ "$OBS_SOURCE" = release ]; then
             archive="OBS-Studio-$OBS_VERSION-Ubuntu-26.04-x86_64.deb"
             curl -fsSL -o "$archive" \
               "https://github.com/obsproject/obs-studio/releases/download/$OBS_VERSION/$archive"
             echo "$OBS_SHA256  $archive" | sha256sum -c -
-            obs_packages=("./$archive" libsimde-dev)
+            packages=("./$archive" libsimde-dev qemu-user)
           fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build g++ "${obs_packages[@]}" patchelf xvfb
+            cmake ninja-build g++ "${packages[@]}" patchelf xvfb
 
       - name: Check pinned versions
         if: matrix.name == 'release'
@@ -93,6 +93,7 @@ jobs:
           tar -xzf "$archive"
           echo "ONNXRUNTIME_ROOT=$PWD/onnxruntime-linux-x64-$ONNXRUNTIME_VERSION" >> "$GITHUB_ENV"
 
+      # The release job is the build without Ceva. Every other job has it.
       - name: Build
         env:
           FLAGS: ${{ matrix.flags }}
@@ -106,7 +107,7 @@ jobs:
             -DCMAKE_MODULE_LINKER_FLAGS="$FLAGS" \
             -DDPDFNET_WARNINGS_AS_ERRORS=ON \
             -DDPDFNET_BUILD_TESTS=ON \
-            -DDPDFNET_ENABLE_CEVA=${{ matrix.name == 'current-obs' && 'ON' || 'OFF' }} \
+            -DDPDFNET_ENABLE_CEVA=${{ matrix.name == 'release' && 'OFF' || 'ON' }} \
             -DDPDFNET_BUILD_MODEL_SMOKE=ON \
             -DDPDFNET_BUILD_STREAM_DUMP=ON \
             -DDPDFNET_BUILD_PROCESSOR_BENCHMARK=ON \
@@ -122,6 +123,16 @@ jobs:
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           xvfb-run -a ctest --test-dir build --output-on-failure
+
+      # Sandy Bridge has AVX but neither AVX2 nor FMA. The check exits with 77
+      # when it finds Ceva unavailable, before it runs any model.
+      - name: Check that a CPU without AVX2 is reported as unsupported
+        if: matrix.name == 'current-obs'
+        run: |
+          status=0
+          qemu-x86_64 -cpu SandyBridge build/dpdfnet-reference-check \
+            models tests/fixtures/speech-reference --ceva || status=$?
+          test "$status" -eq 77
 
       - name: Check the install
         if: matrix.name == 'release'

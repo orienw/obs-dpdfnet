@@ -124,7 +124,7 @@ $Notices = @(
 foreach ($Notice in $Notices) {
     $NoticePath = Join-Path $OrtRoot $Notice.Source
     if (!(Test-Path -LiteralPath $NoticePath -PathType Leaf)) {
-        throw "ONNX Runtime's $($Notice.Source) is missing from $OrtRoot. Run scripts\bootstrap-windows.ps1."
+        throw "ONNX Runtime's $($Notice.Source) is missing from $OrtRoot. Run scripts\build-windows-msvc.ps1, or extract the ONNX Runtime package there."
     }
 }
 

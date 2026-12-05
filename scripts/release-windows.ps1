@@ -19,7 +19,6 @@ param(
     [string]$OnnxRuntimeVersion = "",
     [string]$CevaSdk = "",
     [string]$Repo = "orienw/obs-dpdfnet",
-    [string]$SourceCommit = "",
     [switch]$SkipBuild
 )
 
@@ -208,12 +207,8 @@ foreach ($Notice in @("ThirdPartyNotices.txt", "ONNXRuntime-LICENSE.txt")) {
 }
 
 # The commit stamp comes from the hash-bound build manifest, never from HEAD at
-# staging time or from caller-supplied release metadata.
+# staging time.
 $ReleaseCommit = $BuildProvenance.sourceCommit.ToLowerInvariant()
-if (![string]::IsNullOrWhiteSpace($SourceCommit) -and
-    $SourceCommit.Trim().ToLowerInvariant() -ne $ReleaseCommit.ToLowerInvariant()) {
-    throw "-SourceCommit does not match the commit recorded by the staged build. Rebuild the requested source instead of overriding provenance."
-}
 
 # 3. INSTALL.txt at the zip root.
 $InstallTxt = @"

@@ -216,10 +216,11 @@ double si_sdr(const std::vector<float> &estimate,
 }
 
 std::vector<float> process(const std::string &model_path,
+                           DpdfnetBackend backend,
                            const std::vector<float> &input) {
   DpdfnetProcessor processor;
   processor.set_format(kSampleRate, 1);
-  auto model = prepare_dpdfnet_model(model_path);
+  auto model = prepare_dpdfnet_model(model_path, backend);
   auto resamplers = prepare_dpdfnet_resamplers(
       kSampleRate, model.model->sample_rate(), model.model->hop_size());
   // Align the samples with the reference instead of using output timestamps.
@@ -310,13 +311,23 @@ void print_stats(const char *prefix, const std::vector<float> &samples) {
 
 int main(int argc, char **argv) {
   if (argc != 6) {
-    std::cerr << "usage: dpdfnet-quality-benchmark <model.onnx> <clean.wav> "
-                 "<noise.wav> <snr-db> <output-directory>\n";
+    std::cerr << "usage: dpdfnet-quality-benchmark "
+                 "<model.onnx|--ceva2|--ceva8> <clean.wav> <noise.wav> "
+                 "<snr-db> <output-directory>\n";
     return 2;
   }
 
   try {
     const std::string model_path = argv[1];
+    auto backend = DpdfnetBackend::Onnx;
+    if (model_path == "--ceva2" || model_path == "--ceva8") {
+      if (!dpdfnet_ceva_available()) {
+        std::cout << "Ceva inference is unavailable on this build or CPU\n";
+        return 77;
+      }
+      backend = model_path == "--ceva2" ? DpdfnetBackend::Ceva2
+                                        : DpdfnetBackend::Ceva8;
+    }
     std::vector<float> clean = read_mono_wav(argv[2]);
     std::vector<float> noise = read_mono_wav(argv[3]);
     const double snr_db = std::stod(argv[4]);
@@ -346,9 +357,9 @@ int main(int argc, char **argv) {
       mixture[i] *= headroom;
     }
 
-    const auto enhanced_mixture = process(model_path, mixture);
-    const auto enhanced_clean = process(model_path, clean);
-    const auto enhanced_noise = process(model_path, noise);
+    const auto enhanced_mixture = process(model_path, backend, mixture);
+    const auto enhanced_clean = process(model_path, backend, clean);
+    const auto enhanced_noise = process(model_path, backend, noise);
     const std::filesystem::path output_directory(argv[5]);
     std::filesystem::create_directories(output_directory);
     write_float_wav(output_directory / "clean-reference.wav", clean);
@@ -359,10 +370,13 @@ int main(int argc, char **argv) {
     write_float_wav(output_directory / "enhanced-clean.wav", enhanced_clean);
     write_float_wav(output_directory / "enhanced-noise.wav", enhanced_noise);
 
-    DpdfnetModel model(model_path);
+    const auto model =
+        create_dpdfnet_model(std::filesystem::u8path(model_path), backend);
     std::cout << std::fixed << std::setprecision(6)
-              << "model_name=" << model.name() << "\n"
-              << "model_output_delay_hops=" << model.output_delay_hops() << "\n"
+              << "model_name=" << model->name() << "\n"
+              << "backend=" << model->backend_name() << "\n"
+              << "model_output_delay_hops=" << model->output_delay_hops()
+              << "\n"
               << "model_startup_delay_compensated=true\n"
               << "frames=" << frames << "\n"
               << "sample_rate=" << kSampleRate << "\n"

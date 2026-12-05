@@ -342,6 +342,8 @@ public:
     const int target_nfft = target_model ? target_model->n_fft() : before.n_fft;
     const std::string target_name =
         target_model ? target_model->name() : std::string();
+    const char *target_backend =
+        target_model ? target_model->backend_name() : "";
     const bool replacing_model = static_cast<bool>(new_model.model);
     const bool want_resamplers =
         target_rate > 0 && obs_rate != static_cast<uint32_t>(target_rate);
@@ -492,9 +494,9 @@ public:
 
     if (model_loaded) {
       blog(LOG_INFO,
-           "[obs-dpdfnet] loaded %s (model %s, %d Hz, frame %d, hop %d)",
-           requested_path.c_str(), target_name.c_str(), target_rate,
-           target_nfft, target_hop);
+           "[obs-dpdfnet] loaded %s (model %s, %s, %d Hz, frame %d, hop %d)",
+           requested_path.c_str(), target_name.c_str(), target_backend,
+           target_rate, target_nfft, target_hop);
     } else if (model_failed) {
       blog(LOG_ERROR, "[obs-dpdfnet] failed to load model '%s': %s",
            requested_path.c_str(), load_error.c_str());
@@ -853,7 +855,7 @@ public:
       result.severity = StatusSeverity::Warning;
       summary << "Active\nRecovering from a buffer error.";
     } else {
-      summary << "Active\n" << model_label << ", " << model->backend_name();
+      summary << "Active\n" << model_label;
       if (snapshot.resampling)
         summary << ", resampling from " << khz(snapshot.sample_rate) << " kHz";
       if (probe)
@@ -1382,7 +1384,7 @@ bool model_selection_modified(void *data, obs_properties_t *props,
   obs_property_t *path = obs_properties_get(props, SETTING_MODEL_PATH);
   const bool custom = value && std::string(value) == DPDFNET_MODEL_CUSTOM;
   obs_property_set_visible(path, custom);
-  obs_property_set_enabled(obs_properties_get(props, SETTING_FAST_MODE),
+  obs_property_set_visible(obs_properties_get(props, SETTING_FAST_MODE),
                            !custom && dpdfnet_ceva_available());
   update_status_properties(props, data);
   return true;
@@ -1460,7 +1462,7 @@ obs_properties_t *filter_properties(void *data) {
   obs_property_t *fast_mode = obs_properties_add_bool(
       processing, SETTING_FAST_MODE, obs_module_text("DPDFNet.FastMode"));
   set_tooltip(fast_mode, "DPDFNet.FastMode.Tooltip");
-  obs_property_set_enabled(fast_mode,
+  obs_property_set_visible(fast_mode,
                            !custom_selected && dpdfnet_ceva_available());
   obs_property_set_modified_callback2(fast_mode, status_settings_modified,
                                       data);

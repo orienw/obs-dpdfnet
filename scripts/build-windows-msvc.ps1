@@ -3,7 +3,6 @@
 param(
     [string]$ObsVersion = "",
     [string]$OnnxRuntimeVersion = "",
-    [string]$ModelName = "",
     [string]$ObsInstallDir = "C:\Program Files\obs-studio",
     [string]$Configuration = "Release",
     [string]$PluginVersion = "",
@@ -18,7 +17,6 @@ $ErrorActionPreference = "Stop"
 
 if ([string]::IsNullOrWhiteSpace($ObsVersion)) { $ObsVersion = $DpdfnetMinimumObsVersion }
 if ([string]::IsNullOrWhiteSpace($OnnxRuntimeVersion)) { $OnnxRuntimeVersion = $DpdfnetDefaultOnnxRuntimeVersion }
-if ([string]::IsNullOrWhiteSpace($ModelName)) { $ModelName = $DpdfnetDefaultModelName }
 if ([string]::IsNullOrWhiteSpace($PluginVersion)) { $PluginVersion = $DpdfnetDefaultPluginVersion }
 
 foreach ($VersionValue in @($ObsVersion, $OnnxRuntimeVersion)) {
@@ -28,10 +26,6 @@ foreach ($VersionValue in @($ObsVersion, $OnnxRuntimeVersion)) {
 }
 if ($PluginVersion -cnotmatch $DpdfnetPluginVersionPattern) {
     throw "Invalid plugin version '$PluginVersion'. Use a version such as 1.0.0, 1.0.0b1, or 1.0.0-beta.1."
-}
-if ($ModelName -notmatch '^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?$' -or
-    @($ModelName -split '\.', 2)[0] -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$') {
-    throw "Model name '$ModelName' must be a simple file name without a trailing period."
 }
 if ($Configuration -notmatch '^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,30}[A-Za-z0-9_-])?$') {
     throw "Configuration '$Configuration' must be a simple directory name."
@@ -263,16 +257,12 @@ $ThirdParty = Join-Path $Root "third_party"
 $GeneratedObs = Join-Path $BuildDir "generated-obs"
 $Models = Join-Path $Root "models"
 
-New-Item -ItemType Directory -Force -Path $BuildDir, $OutputDir, $ThirdParty, $GeneratedObs, $Models | Out-Null
+New-Item -ItemType Directory -Force -Path $BuildDir, $OutputDir, $ThirdParty, $GeneratedObs | Out-Null
 
-# Remove provenance and test status before touching build outputs. A failed or
-# interrupted build must never leave a valid stamp beside partially replaced
-# artifacts.
+# Remove provenance before touching build outputs. A failed or interrupted
+# build must never leave a valid manifest beside partially replaced artifacts.
 $BuildProvenanceFile = Join-Path $OutputDir "build-provenance.json"
-$SourceCommitFile = Join-Path $OutputDir "source-commit.txt"
-$TestsPassedFile = Join-Path $OutputDir "tests-passed.txt"
-Remove-Item -LiteralPath $BuildProvenanceFile, $SourceCommitFile, $TestsPassedFile `
-    -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $BuildProvenanceFile -Force -ErrorAction SilentlyContinue
 
 $onnxBase = "onnxruntime-win-x64-$OnnxRuntimeVersion"
 $onnxRoot = Join-Path $ThirdParty "onnxruntime"
@@ -328,16 +318,12 @@ $null = Invoke-DownloadZip `
     -ArchiveRootName "kissfft-131.1.0" `
     -ExpectedSha256 $KissArchiveSha256
 
-# Fetch every bundled model, not only the default: the manifest lists them
-# all, and the test gate checks each one.
-$missingModels = @($DpdfnetDefaultModelNames + @($ModelName) | Where-Object {
-    !(Test-Path (Join-Path $Models "$_.onnx"))
+# The bundled models are part of the source tree.
+$missingModels = @($DpdfnetDefaultModelNames | Where-Object {
+    !(Test-Path (Join-Path $Models "$_.onnx") -PathType Leaf)
 })
 if ($missingModels.Count -gt 0) {
-    & (Join-Path $PSScriptRoot "update-windows.ps1") `
-        -OnnxRuntimeVersion $OnnxRuntimeVersion `
-        -DefaultModelName $ModelName `
-        -ModelNames $DpdfnetDefaultModelNames
+    throw "Bundled models are missing from ${Models}: $($missingModels -join ', '). Restore them with 'git restore models', or extract the source archive again."
 }
 
 Set-Content -Encoding ASCII -Path (Join-Path $GeneratedObs "obsconfig.h") -Value @"
@@ -599,9 +585,8 @@ foreach ($Marker in @("ORT_DISABLE_TELEMETRY", "events.data.microsoft.com")) {
     }
 }
 
-# Bind release metadata to the exact outputs produced by this invocation.
-# source-commit.txt remains for older local reporting scripts, but release and
-# test gates require the complete, hash-bound JSON manifest below.
+# Bind release metadata to the exact outputs produced by this invocation. The
+# release and test gates require the complete, hash-bound JSON manifest below.
 $Git = Get-Command git.exe -ErrorAction SilentlyContinue
 if ($Git) {
     # Capture before selecting: an inline `| Select-Object -First 1` stops the
@@ -660,9 +645,6 @@ if ($Git) {
             $BuildProvenance |
                 ConvertTo-Json -Depth 4 |
                 Set-Content -Encoding ASCII -Path $BuildProvenanceFile
-
-            $LegacyCommit = if ($GitDirty) { "$GitSha-dirty" } else { $GitSha }
-            Set-Content -Encoding ASCII -Path $SourceCommitFile -Value $LegacyCommit
         }
     }
 }

@@ -19,9 +19,6 @@ if ($Configuration -notmatch '^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,30}[A-Za-z0-9_-])?
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..")
 $OutputDir = Join-Path $Root "build\msvc\$Configuration"
 $BuildProvenanceFile = Join-Path $OutputDir "build-provenance.json"
-$SourceCommitFile = Join-Path $OutputDir "source-commit.txt"
-$PassedFile = Join-Path $OutputDir "tests-passed.txt"
-Remove-Item $PassedFile -Force -ErrorAction SilentlyContinue
 
 function Read-BuildProvenance {
     param([Parameter(Mandatory = $true)][string]$Path)
@@ -121,15 +118,6 @@ function Read-BuildProvenance {
 
 $Provenance = Read-BuildProvenance -Path $BuildProvenanceFile
 $BuiltCommit = $Provenance.sourceCommit.ToLowerInvariant()
-
-# Keep the legacy stamp honest while older local report scripts still read it.
-if (Test-Path $SourceCommitFile -PathType Leaf) {
-    $LegacyCommit = (Get-Content -Raw -LiteralPath $SourceCommitFile).Trim().ToLowerInvariant()
-    $ExpectedLegacyCommit = if ($Provenance.sourceDirty) { "$BuiltCommit-dirty" } else { $BuiltCommit }
-    if ($LegacyCommit -cne $ExpectedLegacyCommit) {
-        throw "Legacy source commit stamp disagrees with build-provenance.json. Rebuild before testing."
-    }
-}
 
 $OrtVersionFile = Join-Path $Root "third_party\onnxruntime\VERSION_NUMBER"
 if (!(Test-Path $OrtVersionFile -PathType Leaf)) {
@@ -260,7 +248,6 @@ if ($LASTEXITCODE -ne 0) { throw "dpdfnet-module-test failed with exit code $LAS
 # OBS refuses a plugin built against a newer OBS than itself, so loading the
 # plugin into the OBS it was built against proves the oldest one it supports.
 # That OBS's bin comes first on PATH, so the test and plugin load its DLLs.
-$MinimumObsRecord = @()
 if ($MinimumObsInstallDir) {
     $MinimumObsBin = Join-Path $MinimumObsInstallDir "bin\64bit"
     $MinimumObsDll = Join-Path $MinimumObsBin "obs.dll"
@@ -279,23 +266,7 @@ if ($MinimumObsInstallDir) {
     if ($LASTEXITCODE -ne 0) {
         throw "dpdfnet-module-test failed on OBS $MinimumObsVersion with exit code $LASTEXITCODE"
     }
-    $MinimumObsRecord = @("obs_minimum_runtime_version=$MinimumObsVersion")
 }
 $env:PATH = "$OutputDir;$ObsBin;$BasePath"
 
-@(
-    "source_commit=$BuiltCommit",
-    "source_dirty=$($Provenance.sourceDirty.ToString().ToLowerInvariant())",
-    "plugin_version=$($Provenance.pluginVersion)",
-    "obs_version=$($Provenance.obsVersion)",
-    "obs_source_archive_sha256=$($Provenance.obsSourceArchiveSha256)",
-    "obs_runtime_version=$($Provenance.obsRuntimeProductVersion)",
-    "obs_runtime_sha256=$($Provenance.obsRuntimeSha256)",
-    "onnxruntime_version=$($Provenance.onnxRuntimeVersion)",
-    "onnxruntime_reported_version=$($Provenance.onnxRuntimeReportedVersion)",
-    "onnxruntime_archive_sha256=$($Provenance.onnxRuntimeArchiveSha256)",
-    "configuration=$($Provenance.configuration)",
-    "architecture=$($Provenance.architecture)",
-    "models=$($DpdfnetDefaultModelNames -join ',')"
-) + $MinimumObsRecord + @("status=passed") | Set-Content -Encoding ASCII $PassedFile
-Write-Host "Windows test gate passed: $PassedFile"
+Write-Host "Windows test gate passed."

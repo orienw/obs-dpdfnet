@@ -471,7 +471,8 @@ if(DPDFNET_BUILD_TESTS)
 endif()
 
 if(TARGET dpdfnet-ceva)
-  foreach(target obs-dpdfnet dpdfnet-processor-benchmark obs-dpdfnet-tests
+  foreach(target obs-dpdfnet dpdfnet-processor-benchmark
+                 dpdfnet-quality-benchmark obs-dpdfnet-tests
                  obs-dpdfnet-filter-tests dpdfnet-reference-check)
     if(TARGET ${target})
       target_link_libraries(${target} PRIVATE dpdfnet-ceva)

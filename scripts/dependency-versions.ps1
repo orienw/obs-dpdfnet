@@ -8,7 +8,6 @@ $DpdfnetCurrentObsVersion = "33.0.0"
 $DpdfnetDefaultOnnxRuntimeVersion = "1.32.0"
 $DpdfnetDefaultPluginVersion = (Get-Content -Raw -LiteralPath (Join-Path (Split-Path $PSScriptRoot) "VERSION")).Trim()
 $DpdfnetPluginVersionPattern = '^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+|[A-Za-z][A-Za-z0-9.]*)?$'
-$DpdfnetDefaultModelName = "dpdfnet8_48khz_hr"
 $DpdfnetDefaultModelNames = @("dpdfnet8_48khz_hr", "dpdfnet2_48khz_hr")
 
 $DpdfnetKnownOnnxRuntimeHashes = @{

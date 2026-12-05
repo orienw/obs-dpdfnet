@@ -665,17 +665,21 @@ void test_backend_switch(const std::filesystem::path &quality_model) {
   const bool available = dpdfnet_ceva_available();
   const auto check = [&](const char *backend, bool custom = false) {
     ObsProperties props(dpdfnet_filter_info.get_properties(filter.get()));
-    std::string summary =
+    const std::string summary =
         obs_property_description(obs_properties_get(props, "status_summary"));
+    const std::string details =
+        obs_property_description(obs_properties_get(props, "status_info"));
     require(summary.rfind("Active\n", 0) == 0 &&
-                summary.find(backend) != std::string::npos,
-            "wrong active backend: " + summary);
-    require(obs_property_enabled(obs_properties_get(props, "fast_mode")) ==
+                summary.find(backend) == std::string::npos &&
+                details.find(std::string("\nBackend: ") + backend + "\n") !=
+                    std::string::npos,
+            "wrong active backend: " + summary + "\n" + details);
+    require(obs_property_visible(obs_properties_get(props, "fast_mode")) ==
                 (available && !custom),
-            "fast mode availability does not follow the CPU and model");
+            "faster processing is not offered exactly when it can be used");
   };
   require(obs_data_get_bool(settings, "fast_mode"),
-          "fast inference is not enabled by default");
+          "faster processing is not on by default");
   check(available ? "Ceva W7A8" : "ONNX Runtime FP32");
   PacketStorage storage;
   for (const char *selection : {DPDFNET_MODEL_LOW_CPU, DPDFNET_MODEL_QUALITY}) {

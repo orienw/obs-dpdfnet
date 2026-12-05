@@ -21,7 +21,7 @@ jobs:
         shell: pwsh
         run: |
           ./tests/install-windows-tests.ps1
-          ./tests/update-windows-tests.ps1
+          ./tests/build-windows-tests.ps1
 
       # The tests run on the current OBS, and the module test also loads the
       # plugin into the oldest OBS it supports, the one it is built against.
@@ -109,13 +109,30 @@ jobs:
         run: |
           ./scripts/build-windows-msvc.ps1 -ObsInstallDir $env:OBS_INSTALL_DIR -CevaSdk $env:CEVA_SDK
 
+      # Pushes run the same tests while packaging the release candidate.
       - name: Test
+        if: github.event_name != 'push'
         shell: pwsh
         run: |
           ./scripts/test-windows.ps1 `
             -ObsInstallDir $env:OBS_INSTALL_DIR `
             -MinimumObsInstallDir $env:OBS_MINIMUM_INSTALL_DIR `
             -RequireCleanProvenance
+
+      - name: Test and package release candidate
+        if: github.event_name == 'push'
+        shell: pwsh
+        run: |
+          . ./scripts/dependency-versions.ps1
+          ./scripts/release-windows.ps1 `
+            -Version $DpdfnetDefaultPluginVersion `
+            -ObsInstallDir $env:OBS_INSTALL_DIR `
+            -MinimumObsInstallDir $env:OBS_MINIMUM_INSTALL_DIR `
+            -CevaSdk $env:CEVA_SDK `
+            -SkipBuild
+          # The Ceva source the DLL was built from, for the release page.
+          Copy-Item -LiteralPath build/ceva/source-archive/ceva-source.tar.gz `
+            -Destination "build/obs-dpdfnet-$DpdfnetDefaultPluginVersion-ceva-source.tar.gz"
 
       - name: Benchmark
         shell: pwsh
@@ -135,18 +152,6 @@ jobs:
           name: processor-benchmark
           path: build/processor-benchmark.txt
 
-      - name: Package release candidate
-        if: github.event_name == 'push'
-        shell: pwsh
-        run: |
-          . ./scripts/dependency-versions.ps1
-          ./scripts/release-windows.ps1 `
-            -Version $DpdfnetDefaultPluginVersion `
-            -ObsInstallDir $env:OBS_INSTALL_DIR `
-            -MinimumObsInstallDir $env:OBS_MINIMUM_INSTALL_DIR `
-            -CevaSdk $env:CEVA_SDK `
-            -SkipBuild
-
       - name: Upload release candidate
         if: github.event_name == 'push'
         uses: actions/upload-artifact@v7
@@ -155,8 +160,8 @@ jobs:
           if-no-files-found: error
           path: |
             build/obs-dpdfnet-*-windows-x64.zip
+            build/obs-dpdfnet-*-ceva-source.tar.gz
             build/release-commit-v*.txt
-            build/msvc/Release/tests-passed.txt
 
   # The macOS zip for a release tag, built and tested by the macOS workflow.
   macos:
@@ -211,4 +216,4 @@ jobs:
             --draft "${prerelease[@]}" \
             --title "$version" \
             --notes "" \
-            "$zip" "$mac_zip"
+            "$zip" "$mac_zip" "build/obs-dpdfnet-$version-ceva-source.tar.gz"
