@@ -5,6 +5,7 @@
 ./data/LICENSES/Apache-2.0.txt
 ./data/LICENSES/BSD-3-Clause-KissFFT.txt
 ./data/LICENSES/BSD-3-Clause.txt
+./data/LICENSES/GPL-3.0.txt
 ./data/LICENSES/MIT-ONNXRuntime.txt
 ./data/LICENSES/MIT-SIMDe.txt
 ./data/ONNXRuntime-LICENSE.txt

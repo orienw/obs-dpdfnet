@@ -53,11 +53,11 @@ jobs:
             curl -fsSL -o "$archive" \
               "https://github.com/obsproject/obs-studio/releases/download/$OBS_VERSION/$archive"
             echo "$OBS_SHA256  $archive" | sha256sum -c -
-            packages=("./$archive" libsimde-dev qemu-user)
+            packages=("./$archive" libsimde-dev)
           fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build g++ "${packages[@]}" patchelf xvfb
+            cmake ninja-build g++ "${packages[@]}" patchelf qemu-user xvfb
 
       - name: Check pinned versions
         if: matrix.name == 'release'
@@ -93,7 +93,7 @@ jobs:
           tar -xzf "$archive"
           echo "ONNXRUNTIME_ROOT=$PWD/onnxruntime-linux-x64-$ONNXRUNTIME_VERSION" >> "$GITHUB_ENV"
 
-      # The release job is the build without Ceva. Every other job has it.
+      # The current-obs job is the build without Ceva. Every other job has it.
       - name: Build
         env:
           FLAGS: ${{ matrix.flags }}
@@ -107,7 +107,7 @@ jobs:
             -DCMAKE_MODULE_LINKER_FLAGS="$FLAGS" \
             -DDPDFNET_WARNINGS_AS_ERRORS=ON \
             -DDPDFNET_BUILD_TESTS=ON \
-            -DDPDFNET_ENABLE_CEVA=${{ matrix.name == 'release' && 'OFF' || 'ON' }} \
+            -DDPDFNET_ENABLE_CEVA=${{ matrix.name == 'current-obs' && 'OFF' || 'ON' }} \
             -DDPDFNET_BUILD_MODEL_SMOKE=ON \
             -DDPDFNET_BUILD_STREAM_DUMP=ON \
             -DDPDFNET_BUILD_PROCESSOR_BENCHMARK=ON \
@@ -125,9 +125,10 @@ jobs:
           xvfb-run -a ctest --test-dir build --output-on-failure
 
       # Sandy Bridge has AVX but neither AVX2 nor FMA. The check exits with 77
-      # when it finds Ceva unavailable, before it runs any model.
+      # when it finds Ceva unavailable, before it runs any model. The C library
+      # on the 26.04 runner needs AVX2 itself, so this runs on 24.04.
       - name: Check that a CPU without AVX2 is reported as unsupported
-        if: matrix.name == 'current-obs'
+        if: matrix.name == 'release'
         run: |
           status=0
           qemu-x86_64 -cpu SandyBridge build/dpdfnet-reference-check \
