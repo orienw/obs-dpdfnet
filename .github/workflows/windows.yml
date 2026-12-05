@@ -78,10 +78,36 @@ jobs:
             if ($left -ne $right) { throw "Fixture drift: $($file.Name)" }
           }
 
+      - name: Build the Ceva inference DLL
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = "20261202"
+          $archive = "llvm-mingw-$version-ucrt-x86_64"
+          $sha256 = "89853ceeae5863c9e69b13576d0da910b586aff5b250a3a4c2951cd71b497158"
+          gh release download $version --repo mstorsjo/llvm-mingw --pattern "$archive.zip" --dir build
+          if ($LASTEXITCODE -ne 0) { throw "Could not download LLVM-MinGW $version" }
+          $actual = (Get-FileHash "build/$archive.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $sha256) {
+            throw "LLVM-MinGW $version archive hash mismatch: expected $sha256, got $actual"
+          }
+          Expand-Archive "build/$archive.zip" build
+          $cc = (Resolve-Path "build/$archive/bin/x86_64-w64-mingw32-clang.exe").Path
+          $env:PATH = "$(Split-Path $cc);$env:PATH"
+          cmake -S cmake/ceva -B build/ceva -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_C_COMPILER=$cc"
+          if ($LASTEXITCODE -ne 0) { throw "Could not configure the Ceva DLL" }
+          cmake --build build/ceva
+          if ($LASTEXITCODE -ne 0) { throw "Could not build the Ceva DLL" }
+          $sdk = Join-Path $PWD 'build/ceva-sdk'
+          cmake --install build/ceva --prefix $sdk
+          if ($LASTEXITCODE -ne 0) { throw "Could not install the Ceva SDK" }
+          "CEVA_SDK=$sdk" | Out-File $env:GITHUB_ENV -Append
+
       - name: Build
         shell: pwsh
         run: |
-          ./scripts/build-windows-msvc.ps1 -ObsInstallDir $env:OBS_INSTALL_DIR
+          ./scripts/build-windows-msvc.ps1 -ObsInstallDir $env:OBS_INSTALL_DIR -CevaSdk $env:CEVA_SDK
 
       - name: Test
         shell: pwsh
@@ -118,6 +144,7 @@ jobs:
             -Version $DpdfnetDefaultPluginVersion `
             -ObsInstallDir $env:OBS_INSTALL_DIR `
             -MinimumObsInstallDir $env:OBS_MINIMUM_INSTALL_DIR `
+            -CevaSdk $env:CEVA_SDK `
             -SkipBuild
 
       - name: Upload release candidate

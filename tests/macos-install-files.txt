@@ -5,6 +5,7 @@
 ./obs-dpdfnet.plugin/Contents/Resources/LICENSES/Apache-2.0.txt
 ./obs-dpdfnet.plugin/Contents/Resources/LICENSES/BSD-3-Clause-KissFFT.txt
 ./obs-dpdfnet.plugin/Contents/Resources/LICENSES/BSD-3-Clause.txt
+./obs-dpdfnet.plugin/Contents/Resources/LICENSES/GPL-3.0.txt
 ./obs-dpdfnet.plugin/Contents/Resources/LICENSES/MIT-ONNXRuntime.txt
 ./obs-dpdfnet.plugin/Contents/Resources/LICENSES/MIT-SIMDe.txt
 ./obs-dpdfnet.plugin/Contents/Resources/ONNXRuntime-LICENSE.txt

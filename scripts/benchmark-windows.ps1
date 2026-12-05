@@ -102,12 +102,17 @@ $OrtVersion = (Get-Content -Raw $OrtVersionFile).Trim()
 if ($OrtVersion -cne $BuildProvenance.onnxRuntimeVersion) {
     throw "Build provenance records ONNX Runtime $($BuildProvenance.onnxRuntimeVersion), but third_party contains $OrtVersion."
 }
-foreach ($Artifact in @(
+$Artifacts = @(
     @{ Name = "dpdfnet-processor-benchmark.exe"; Path = $Executable },
     @{ Name = "dpdfnet-onnxruntime-version.exe"; Path = $OrtVersionExecutable },
     @{ Name = "onnxruntime_dpdfnet.dll"; Path = $OrtDll },
     @{ Name = "onnxruntime_providers_shared.dll"; Path = $OrtProvidersDll }
-)) {
+)
+if ($BuildProvenance.cevaEnabled) {
+    $CevaDll = Join-Path $OutputDir "obs-dpdfnet-ceva.dll"
+    $Artifacts += @{ Name = "obs-dpdfnet-ceva.dll"; Path = $CevaDll }
+}
+foreach ($Artifact in $Artifacts) {
     $Entry = @($BuildProvenance.artifacts | Where-Object { $_.path -ceq $Artifact.Name })
     if ($Entry.Count -ne 1 -or $Entry[0].sha256 -notmatch '^[0-9a-fA-F]{64}$') {
         throw "Build provenance does not contain one valid hash for $($Artifact.Name)."
@@ -139,13 +144,26 @@ if ($ReportedOrtVersion -cne $BuildProvenance.onnxRuntimeReportedVersion -or
     "onnxruntime_dll_sha256=$((Get-FileHash $OrtDll -Algorithm SHA256).Hash.ToLowerInvariant())",
     "onnxruntime_providers_sha256=$((Get-FileHash $OrtProvidersDll -Algorithm SHA256).Hash.ToLowerInvariant())"
 ) | Set-Content -Encoding ASCII $Report
-
-foreach ($ModelName in $DpdfnetDefaultModelNames) {
-    $Model = Join-Path $Root "models\$ModelName.onnx"
+$Models = [ordered]@{}
+foreach ($Name in $DpdfnetDefaultModelNames) {
+    $Models[$Name] = Join-Path $Root "models\$Name.onnx"
+}
+if ($BuildProvenance.cevaEnabled) {
+    "ceva_dll_sha256=$((Get-FileHash $CevaDll -Algorithm SHA256).Hash.ToLowerInvariant())" | Add-Content -Encoding ASCII $Report
+    $Models["ceva8"] = "--ceva8"
+    $Models["ceva2"] = "--ceva2"
+}
+foreach ($ModelName in $Models.Keys) {
+    $Model = $Models[$ModelName]
     foreach ($Rate in @(44100, 48000, 96000)) {
         "" | Add-Content -Encoding ASCII $Report
         "[$ModelName-$Rate]" | Add-Content -Encoding ASCII $Report
         $Output = & $Executable $Model $Rate
+        if ($LASTEXITCODE -eq 77 -and $Model -like "--ceva*") {
+            "Skipped: $Output" | Add-Content -Encoding ASCII $Report
+            Write-Host "Skipped $ModelName at $Rate Hz: $Output"
+            continue
+        }
         if ($LASTEXITCODE -ne 0) {
             throw "Processor benchmark failed for $ModelName at $Rate Hz"
         }
@@ -155,3 +173,4 @@ foreach ($ModelName in $DpdfnetDefaultModelNames) {
 }
 
 Write-Host "Benchmark report: $Report"
+exit 0

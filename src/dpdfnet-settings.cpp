@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "dpdfnet-settings.hpp"
+#include "dpdfnet-model.hpp"
 
 #include <filesystem>
 
@@ -27,6 +28,17 @@ bool dpdfnet_known_model_selection(const std::string &selection) {
   return selection == DPDFNET_MODEL_QUALITY ||
          selection == DPDFNET_MODEL_LOW_CPU ||
          selection == DPDFNET_MODEL_CUSTOM;
+}
+
+DpdfnetBackend dpdfnet_select_backend(const std::string &selection,
+                                      bool fast_mode) {
+  if (fast_mode && dpdfnet_ceva_available()) {
+    if (selection == DPDFNET_MODEL_QUALITY)
+      return DpdfnetBackend::Ceva8;
+    if (selection == DPDFNET_MODEL_LOW_CPU)
+      return DpdfnetBackend::Ceva2;
+  }
+  return DpdfnetBackend::Onnx;
 }
 
 std::string dpdfnet_classify_model_selection(bool has_selection,

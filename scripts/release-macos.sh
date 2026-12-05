@@ -73,6 +73,13 @@ if [ -z "$onnxruntime_version" ]; then
   exit 1
 fi
 
+resources="$staging/obs-dpdfnet.plugin/Contents/Resources"
+binary_license="The plugin source is GPL-2.0-or-later. See Contents/Resources/LICENSE."
+if [ -f "$resources/LICENSES/GPL-3.0.txt" ]; then
+  binary_license="The combined plugin is distributed under GPLv3. See Contents/Resources/LICENSES/GPL-3.0.txt.
+- Ceva's inference code and weights are Apache-2.0."
+fi
+
 cat > "$staging/INSTALL.txt" <<END_OF_TEXT
 obs-dpdfnet $version - macOS, Apple silicon
 DPDFNet local speech-enhancement audio filter for OBS Studio.
@@ -101,8 +108,7 @@ NOTES
   audio or music. Pick the mic input channel explicitly on stereo sources.
 
 LICENSING
-- Plugin code: GPL-2.0-or-later. See LICENSE in the plugin's
-  Contents/Resources folder.
+- $binary_license
 - Bundled DPDFNet models: Apache-2.0. ONNX Runtime: MIT. KissFFT: BSD-3-Clause.
 - Details: THIRD_PARTY.md, LICENSES/, ThirdPartyNotices.txt, and
   ONNXRuntime-LICENSE.txt in the same folder.

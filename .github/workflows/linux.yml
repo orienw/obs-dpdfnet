@@ -106,6 +106,7 @@ jobs:
             -DCMAKE_MODULE_LINKER_FLAGS="$FLAGS" \
             -DDPDFNET_WARNINGS_AS_ERRORS=ON \
             -DDPDFNET_BUILD_TESTS=ON \
+            -DDPDFNET_ENABLE_CEVA=${{ matrix.name == 'current-obs' && 'ON' || 'OFF' }} \
             -DDPDFNET_BUILD_MODEL_SMOKE=ON \
             -DDPDFNET_BUILD_STREAM_DUMP=ON \
             -DDPDFNET_BUILD_PROCESSOR_BENCHMARK=ON \
@@ -174,7 +175,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build g++ libobs-dev qemu-user
+            cmake ninja-build g++ libobs-dev libsimde-dev qemu-user
 
       - name: Download ONNX Runtime
         run: |
@@ -192,8 +193,17 @@ jobs:
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DDPDFNET_WARNINGS_AS_ERRORS=ON \
+            -DDPDFNET_ENABLE_CEVA=ON \
             -DDPDFNET_BUILD_TESTS=ON
-          cmake --build build --target dpdfnet-reference-check
+          cmake --build build --target obs-dpdfnet-tests dpdfnet-reference-check
+
+      - name: Test the ARM64 processor and CPU feature check
+        run: |
+          ctest --test-dir build -R '^processor$' --output-on-failure
+          status=0
+          qemu-aarch64 -cpu cortex-a53 build/dpdfnet-reference-check \
+            models tests/fixtures/speech-reference --ceva || status=$?
+          test "$status" -eq 77
 
       # An Apple M4 has SME with 512-bit vectors. It has no SVE, but this
       # QEMU emulates SME only with SVE on.
@@ -210,3 +220,5 @@ jobs:
           build/dpdfnet-reference-check models tests/fixtures/speech-reference
           qemu-aarch64 -cpu "$cpu" build/dpdfnet-reference-check \
             models tests/fixtures/speech-reference
+          qemu-aarch64 -cpu "$cpu" -s 131072 build/dpdfnet-reference-check \
+            models tests/fixtures/speech-reference --ceva

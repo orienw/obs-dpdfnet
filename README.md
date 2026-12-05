@@ -73,7 +73,8 @@ shasum -a 256 obs-dpdfnet-<version>-macos-arm64.zip
 
 | Setting | Description |
 | --- | --- |
-| **Model** | `DPDFNet8` (default) sounds best; `DPDFNet2` uses less CPU. `Custom ONNX model` loads your own file — see [Custom models](BUILDING.md#custom-models). |
+| **Model** | `DPDFNet8` (default) sounds best. `DPDFNet2` uses less CPU. To load your own ONNX file, see [Custom models](BUILDING.md#custom-models). |
+| **Use fast inference (Ceva W7A8)** | On by default for bundled models on supported builds. Runs on Apple silicon, Linux ARM64 with dot product instructions, and Linux or Windows x64 with AVX2 and FMA. Turn it off to compare with ONNX Runtime FP32. Custom models and unsupported configurations use FP32 automatically. |
 | **Input channel** | Channel your microphone is on, usually `Input 1 / left`. `Mix all channels` averages them. Enhanced voice is sent to every output channel except LFE. |
 | **Suppression limit** | Maximum noise removed. Start at 24–30 dB and raise only if room noise is still obvious while you speak. 40 dB is aggressive; 60 dB is a diagnostic extreme. |
 | **Mix** | Blend of enhanced and original audio (`100%` = enhanced only). |
@@ -94,7 +95,7 @@ shasum -a 256 obs-dpdfnet-<version>-macos-arm64.zip
 
 Enabling **Show details** in the **Diagnostics** group displays processing measurements for the current run (not end-to-end microphone latency):
 
-- **Model info:** Active model, native vs. resampled execution, and frame/hop sizes.
+- **Model info:** Active model and inference backend, OBS and model sample rates, and frame/hop sizes.
 - **Delay:** Model + STFT delay (excludes resampling and OBS buffering).
 - **Callback timing:** Slowest callback and missed deadlines. Resets on model, format, resampler, or reset changes; excludes passthrough.
 - **Fault counters:** Oversized packets, buffer-capacity hits, and timestamp jumps (kept until reset or model change). A timestamp jump is audio arriving ≥70 ms from where the previous packet ended (past OBS's timestamp-smoothing threshold), causing the filter to drop buffered audio and restart.
@@ -107,4 +108,4 @@ See [BUILDING.md](BUILDING.md) for Windows PowerShell scripts, Linux/macOS/Windo
 
 ## License
 
-GPL-2.0-or-later for the plugin source. The bundled [DPDFNet](https://github.com/Ceva-IP/DPDFNet) models (tracked in [models/manifest.json](models/manifest.json)) and downloaded dependencies keep their upstream licenses; see [LICENSE](LICENSE), [THIRD_PARTY.md](THIRD_PARTY.md), and [LICENSES/](LICENSES/).
+The plugin source is GPL-2.0-or-later. Distributions that include Ceva's Apache-2.0 inference backend use GPLv3 for the combined plugin. The bundled models and other dependencies keep their upstream licenses. See the [model manifest](models/manifest.json), [LICENSE](LICENSE), [THIRD_PARTY.md](THIRD_PARTY.md), and [LICENSES/](LICENSES/).

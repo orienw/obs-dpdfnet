@@ -18,7 +18,7 @@ $BuildPath = Resolve-Path $BuildDir
 $BinDir = Join-Path $PluginRoot "bin\64bit"
 $DataDir = Join-Path $PluginRoot "data"
 
-function Get-OnnxRuntimeImport {
+function Get-PluginImports {
     param([string]$Path)
 
     $Reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($Path))
@@ -68,12 +68,8 @@ function Get-OnnxRuntimeImport {
             while (($Byte = $Reader.ReadByte()) -ne 0) {
                 [void]$Name.Append([char]$Byte)
             }
-            $Name = $Name.ToString().ToLowerInvariant()
-            if ($Name -in @("onnxruntime.dll", "onnxruntime_dpdfnet.dll")) {
-                return $Name
-            }
+            $Name.ToString().ToLowerInvariant()
         }
-        throw "No supported ONNX Runtime DLL import was found in $Path."
     } finally {
         $Reader.Dispose()
     }
@@ -102,7 +98,13 @@ $PluginBuildDir = $Dll.DirectoryName
 
 # Select the DLL the plugin imports, even when another build left its runtime
 # in the same directory. Remove the other name from the installation.
-$RuntimeName = Get-OnnxRuntimeImport $Dll.FullName
+$Imports = @(Get-PluginImports $Dll.FullName)
+$RuntimeName = $Imports | Where-Object { $_ -in @("onnxruntime.dll", "onnxruntime_dpdfnet.dll") }
+if (!$RuntimeName) { throw "No supported ONNX Runtime DLL import was found in $($Dll.FullName)." }
+$CevaDll = "obs-dpdfnet-ceva.dll"
+if ($CevaDll -in $Imports -and !(Test-Path -LiteralPath (Join-Path $PluginBuildDir $CevaDll) -PathType Leaf)) {
+    throw "Required Ceva backend DLL is missing from $PluginBuildDir."
+}
 $SelectedOrtDll = Join-Path $PluginBuildDir $RuntimeName
 if (!(Test-Path -LiteralPath $SelectedOrtDll -PathType Leaf)) {
     throw "ONNX Runtime was not found at $SelectedOrtDll, as imported by $($Dll.FullName). Rebuild; the plugin does not load without it."
@@ -143,6 +145,11 @@ $Models = @(Get-ChildItem -LiteralPath (Join-Path $Root "models") -Filter "*.onn
 New-Item -ItemType Directory -Force -Path $BinDir, $DataDir | Out-Null
 Copy-Item $Dll.FullName -Destination $BinDir -Force
 Copy-Item -LiteralPath $SelectedOrtDll -Destination $BinDir -Force
+if ($CevaDll -in $Imports) {
+    Copy-Item -LiteralPath (Join-Path $PluginBuildDir $CevaDll) -Destination $BinDir -Force
+} else {
+    Remove-Item -LiteralPath (Join-Path $BinDir $CevaDll) -Force -ErrorAction SilentlyContinue
+}
 Remove-Item (Join-Path $BinDir $ObsoleteOrtName) -Force -ErrorAction SilentlyContinue
 
 $OrtProvidersDll = Join-Path $PluginBuildDir "onnxruntime_providers_shared.dll"

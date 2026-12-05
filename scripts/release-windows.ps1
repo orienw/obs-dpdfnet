@@ -17,6 +17,7 @@ param(
     [string]$MinimumObsInstallDir = "",
     [string]$ObsVersion = "",
     [string]$OnnxRuntimeVersion = "",
+    [string]$CevaSdk = "",
     [string]$Repo = "orienw/obs-dpdfnet",
     [string]$SourceCommit = "",
     [switch]$SkipBuild
@@ -100,6 +101,7 @@ if (-not $SkipBuild) {
         -ObsInstallDir $ObsInstallDir `
         -ObsVersion $ObsVersion `
         -OnnxRuntimeVersion $OnnxRuntimeVersion `
+        -CevaSdk $CevaSdk `
         -Configuration $Configuration
 }
 
@@ -134,6 +136,9 @@ if ($BuildProvenance.schemaVersion -ne 2) {
 if ($BuildProvenance.obsSourceArchiveSha256 -cne $PinnedObsArchiveHash -or
     $BuildProvenance.onnxRuntimeArchiveSha256 -cne $PinnedOrtArchiveHash) {
     throw "Build provenance dependency archive hashes do not match the pinned release inputs."
+}
+if ([bool]$BuildProvenance.cevaEnabled -ne [bool]$CevaSdk) {
+    throw "The build's Ceva setting differs from the requested release. Use -CevaSdk for a native-enabled build."
 }
 $ExpectedBuildMetadata = [ordered]@{
     pluginVersion = $Version
@@ -179,6 +184,11 @@ $StagedArtifacts = @(
     @{ Name = "onnxruntime_dpdfnet.dll"; Path = (Join-Path $PluginStage "bin\64bit\onnxruntime_dpdfnet.dll") },
     @{ Name = "onnxruntime_providers_shared.dll"; Path = (Join-Path $PluginStage "bin\64bit\onnxruntime_providers_shared.dll") }
 )
+$BinaryLicense = "The plugin source is GPL-2.0-or-later. See data\LICENSE."
+if ($BuildProvenance.cevaEnabled) {
+    $StagedArtifacts += @{ Name = "obs-dpdfnet-ceva.dll"; Path = (Join-Path $PluginStage "bin\64bit\obs-dpdfnet-ceva.dll") }
+    $BinaryLicense = "The combined plugin is distributed under GPLv3. See data\LICENSES\GPL-3.0.txt. Ceva's inference code and weights are Apache-2.0."
+}
 foreach ($Artifact in $StagedArtifacts) {
     $ManifestEntry = @($BuildProvenance.artifacts | Where-Object { $_.path -ceq $Artifact.Name })
     if ($ManifestEntry.Count -ne 1 -or !(Test-Path $Artifact.Path -PathType Leaf)) {
@@ -232,7 +242,7 @@ NOTES
   audio or music. Pick the mic input channel explicitly on stereo sources.
 
 LICENSING
-- Plugin code: GPL-2.0-or-later. See data\LICENSE.
+- $BinaryLicense
 - Bundled DPDFNet models: Apache-2.0. ONNX Runtime: MIT. KissFFT: BSD-3-Clause.
 - Details: data\THIRD_PARTY.md, data\LICENSES\, data\ThirdPartyNotices.txt,
   data\ONNXRuntime-LICENSE.txt.
@@ -255,6 +265,9 @@ Needs **OBS Studio $ObsMajorMinor or later**. Bundles ONNX Runtime $OnnxRuntimeV
 
 Install instructions: $ReadmeInstallUrl
 "@
+if ($BuildProvenance.cevaEnabled) {
+    $Notes += "`n`nThe bundled models use Ceva W7A8 by default on supported CPUs. The combined plugin is distributed under GPLv3. Ceva's inference code and weights are Apache-2.0."
+}
 Set-Content -Encoding ASCII -Path $NotesPath -Value $Notes
 
 # 6. Commit stamp last: it must only exist once every artifact above was

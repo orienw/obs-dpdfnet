@@ -62,11 +62,10 @@ std::vector<float> read_f32(const std::filesystem::path &path) {
   return samples;
 }
 
-std::vector<float> enhance(const std::filesystem::path &model_path,
+std::vector<float> enhance(DpdfnetInference &model,
                            const std::vector<float> &input) {
-  DpdfnetModel model(model_path);
   if (model.sample_rate() != SAMPLE_RATE)
-    throw std::runtime_error(model_path.string() + " is not a 48 kHz model");
+    throw std::runtime_error(model.name() + " is not a 48 kHz model");
   StreamingStft stft(model.n_fft(), model.hop_size());
   const size_t window_size = static_cast<size_t>(model.n_fft());
   const size_t hop_size = static_cast<size_t>(model.hop_size());
@@ -88,13 +87,18 @@ std::vector<float> enhance(const std::filesystem::path &model_path,
 
 int main(int argc, char **argv) {
   const bool write = argc == 4 && std::string(argv[3]) == "--write";
-  if (argc != 3 && !write) {
+  const bool ceva = argc == 4 && std::string(argv[3]) == "--ceva";
+  if (argc != 3 && !write && !ceva) {
     std::cerr << "usage: dpdfnet-reference-check <models directory> "
-                 "<reference directory> [--write]\n";
+                 "<reference directory> [--write|--ceva]\n";
     return 2;
   }
 
   try {
+    if (ceva && !dpdfnet_ceva_available()) {
+      std::cout << "Ceva inference unavailable on this CPU or build\n";
+      return 77;
+    }
     std::cout << "ONNX Runtime " << Ort::GetVersionString() << '\n';
 
     const std::filesystem::path references = argv[2];
@@ -112,7 +116,17 @@ int main(int argc, char **argv) {
     for (const auto &model : models) {
       const std::string name = model.stem().string();
       const std::filesystem::path reference_path = references / (name + ".f32");
-      const std::vector<float> output = enhance(model, speech);
+      auto backend = DpdfnetBackend::Onnx;
+      if (ceva) {
+        if (name == "dpdfnet2_48khz_hr")
+          backend = DpdfnetBackend::Ceva2;
+        else if (name == "dpdfnet8_48khz_hr")
+          backend = DpdfnetBackend::Ceva8;
+        else
+          throw std::runtime_error("no Ceva model for " + name);
+      }
+      const auto inference = create_dpdfnet_model(model, backend);
+      const std::vector<float> output = enhance(*inference, speech);
       if (write) {
         std::ofstream file(reference_path, std::ios::binary);
         file.write(reinterpret_cast<const char *>(output.data()),
@@ -132,13 +146,33 @@ int main(int argc, char **argv) {
       bool finite = true;
       double error_energy = 0.0;
       double reference_energy = 0.0;
+      double correlation = 0.0;
       double sample_error = 0.0;
       for (size_t i = 0; i < output.size(); ++i) {
         finite = finite && std::isfinite(output[i]);
         const double error = static_cast<double>(output[i]) - reference[i];
         error_energy += error * error;
         reference_energy += static_cast<double>(reference[i]) * reference[i];
+        correlation += static_cast<double>(output[i]) * reference[i];
         sample_error = std::max(sample_error, std::fabs(error));
+      }
+      if (ceva) {
+        // Quantized inference changes the waveform slightly. Check its level
+        // and SI-SDR against the FP32 output on the same speech and timeline.
+        const double scale = correlation / reference_energy;
+        double residual = 0.0;
+        for (size_t i = 0; i < output.size(); ++i) {
+          const double difference = output[i] - scale * reference[i];
+          residual += difference * difference;
+        }
+        const double si_sdr =
+            10 * std::log10(scale * scale * reference_energy / residual);
+        const bool match =
+            finite && std::abs(scale - 1.0) <= 0.03 && si_sdr >= 30.0;
+        all_match = all_match && match;
+        std::cout << name << ": Ceva vs FP32 speech SI-SDR " << si_sdr
+                  << " dB, scale " << scale << (match ? " PASS\n" : " FAIL\n");
+        continue;
       }
       const double relative_error = std::sqrt(error_energy / reference_energy);
       const bool match = finite && relative_error <= MAX_RELATIVE_ERROR &&
@@ -156,8 +190,9 @@ int main(int argc, char **argv) {
     }
     if (write)
       return 0;
-    std::cout << (all_match ? "PASS: every model matches the x64 reference\n"
-                            : "FAIL: a model differs from the x64 reference\n");
+    std::cout << (all_match ? "PASS" : "FAIL") << ": "
+              << (ceva ? "Ceva speech comparison" : "x64 waveform comparison")
+              << '\n';
     return all_match ? 0 : 1;
   } catch (const std::exception &ex) {
     std::cerr << "error: " << ex.what() << '\n';

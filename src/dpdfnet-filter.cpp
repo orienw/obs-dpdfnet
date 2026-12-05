@@ -31,6 +31,7 @@ std::atomic<uint64_t> dpdfnet_test_retry_delay_divisor{1};
 namespace {
 constexpr const char *SETTING_MODEL_SELECTION = "model_selection";
 constexpr const char *SETTING_MODEL_PATH = "model_path";
+constexpr const char *SETTING_FAST_MODE = "fast_mode";
 constexpr const char *SETTING_INPUT_CHANNEL = "input_channel";
 constexpr const char *SETTING_ATTENUATION_LIMIT_DB = "attenuation_limit_db";
 constexpr const char *SETTING_WET_MIX = "wet_mix";
@@ -274,6 +275,8 @@ public:
 
     const std::string selection = migrate_model_selection(settings);
     const std::string requested_path = selected_model_path(settings, selection);
+    const auto backend = dpdfnet_select_backend(
+        selection, obs_data_get_bool(settings, SETTING_FAST_MODE));
     const int input_channel =
         static_cast<int>(obs_data_get_int(settings, SETTING_INPUT_CHANNEL));
     DpdfnetControls controls;
@@ -301,12 +304,14 @@ public:
       std::lock_guard<std::mutex> lock(mutex_);
       before = processor_.state();
       old_input_channel = controls_.input_channel;
-      need_load = requested_path != active_model_path_ ||
-                  (selection == DPDFNET_MODEL_CUSTOM && requested_path.empty());
-      skip_failed = need_load && have_failed_model_path_ &&
-                    requested_path == failed_model_path_;
-      clear_failed_request =
-          have_failed_model_path_ && requested_path != failed_model_path_;
+      need_load =
+          requested_path != active_model_path_ ||
+          (processor_.model() && processor_.model()->backend() != backend) ||
+          (selection == DPDFNET_MODEL_CUSTOM && requested_path.empty());
+      const bool same_failed_request =
+          requested_path == failed_model_path_ && backend == failed_backend_;
+      skip_failed = need_load && have_failed_model_path_ && same_failed_request;
+      clear_failed_request = have_failed_model_path_ && !same_failed_request;
     }
 
     const bool channel_boundary = input_channel != old_input_channel;
@@ -319,7 +324,7 @@ public:
     if (need_load && !skip_failed && !requested_path.empty()) {
       load_attempted = true;
       try {
-        new_model = prepare_dpdfnet_model(requested_path);
+        new_model = prepare_dpdfnet_model(requested_path, backend);
       } catch (const std::exception &ex) {
         load_error = ex.what();
       }
@@ -328,7 +333,7 @@ public:
       load_error = "no custom ONNX model was selected";
     }
 
-    const DpdfnetModel *target_model =
+    const DpdfnetInference *target_model =
         new_model.model ? new_model.model.get() : nullptr;
     const int target_rate =
         target_model ? target_model->sample_rate() : before.model_rate;
@@ -380,7 +385,7 @@ public:
         obs_rate != static_cast<uint32_t>(before.model_rate);
     const bool fallback_needed =
         model_activation_failed && old_needs_resamplers &&
-        (format_boundary ||
+        (channel_boundary || format_boundary ||
          !processor_resampler_matches(obs_rate, before.model_rate));
     DpdfnetResamplers fallback_resamplers;
     bool fallback_attempted = false;
@@ -428,6 +433,7 @@ public:
       } else if (load_attempted && !load_error.empty()) {
         have_failed_model_path_ = true;
         failed_model_path_.swap(prepared_failed_path);
+        failed_backend_ = backend;
         last_load_error_.swap(prepared_load_error);
         model_failed = true;
         active_path_after_failure = active_model_path_.c_str();
@@ -754,7 +760,7 @@ public:
     std::lock_guard<std::mutex> update_lock(update_mutex_);
     DpdfnetProcessorState state;
     TimingSnapshot timing;
-    const DpdfnetModel *model = nullptr;
+    const DpdfnetInference *model = nullptr;
     bool probe = false;
     size_t retry_attempts = 0;
     {
@@ -847,7 +853,7 @@ public:
       result.severity = StatusSeverity::Warning;
       summary << "Active\nRecovering from a buffer error.";
     } else {
-      summary << "Active\n" << model_label;
+      summary << "Active\n" << model_label << ", " << model->backend_name();
       if (snapshot.resampling)
         summary << ", resampling from " << khz(snapshot.sample_rate) << " kHz";
       if (probe)
@@ -891,6 +897,7 @@ public:
       else
         text << ", " << khz(snapshot.model_rate) << " kHz native";
       text << ", " << frame_ms << " ms frame, " << hop_ms << " ms hop";
+      text << "\nBackend: " << model->backend_name();
       const double delay_ms = (model->output_delay_hops() * snapshot.hop_size +
                                snapshot.n_fft - snapshot.hop_size) *
                               1000.0 / snapshot.model_rate;
@@ -1263,6 +1270,7 @@ private:
   std::string active_model_path_;
   bool have_failed_model_path_ = false;
   std::string failed_model_path_;
+  DpdfnetBackend failed_backend_ = DpdfnetBackend::Onnx;
   std::string last_load_error_;
   std::string last_resampler_error_;
   // The settings no slider sets, as last logged. Requires update_mutex_.
@@ -1303,6 +1311,7 @@ void filter_defaults(obs_data_t *settings) {
   obs_data_set_default_string(settings, SETTING_MODEL_SELECTION,
                               DPDFNET_MODEL_QUALITY);
   obs_data_set_default_string(settings, SETTING_MODEL_PATH, "");
+  obs_data_set_default_bool(settings, SETTING_FAST_MODE, true);
   obs_data_set_default_int(settings, SETTING_INPUT_CHANNEL, 0);
   obs_data_set_default_double(settings, SETTING_ATTENUATION_LIMIT_DB, 24.0);
   obs_data_set_default_double(settings, SETTING_WET_MIX, 100.0);
@@ -1371,8 +1380,10 @@ bool model_selection_modified(void *data, obs_properties_t *props,
                               obs_property_t *, obs_data_t *settings) {
   const char *value = obs_data_get_string(settings, SETTING_MODEL_SELECTION);
   obs_property_t *path = obs_properties_get(props, SETTING_MODEL_PATH);
-  obs_property_set_visible(path,
-                           value && std::string(value) == DPDFNET_MODEL_CUSTOM);
+  const bool custom = value && std::string(value) == DPDFNET_MODEL_CUSTOM;
+  obs_property_set_visible(path, custom);
+  obs_property_set_enabled(obs_properties_get(props, SETTING_FAST_MODE),
+                           !custom && dpdfnet_ceva_available());
   update_status_properties(props, data);
   return true;
 }
@@ -1445,6 +1456,14 @@ obs_properties_t *filter_properties(void *data) {
   obs_property_set_modified_callback2(model_path, status_settings_modified,
                                       data);
   obs_property_set_visible(model_path, custom_selected);
+
+  obs_property_t *fast_mode = obs_properties_add_bool(
+      processing, SETTING_FAST_MODE, obs_module_text("DPDFNet.FastMode"));
+  set_tooltip(fast_mode, "DPDFNet.FastMode.Tooltip");
+  obs_property_set_enabled(fast_mode,
+                           !custom_selected && dpdfnet_ceva_available());
+  obs_property_set_modified_callback2(fast_mode, status_settings_modified,
+                                      data);
 
   obs_property_t *input_channel =
       obs_properties_add_list(processing, SETTING_INPUT_CHANNEL,

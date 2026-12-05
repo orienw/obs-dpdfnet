@@ -27,6 +27,23 @@ To refresh ONNX Runtime and verify the bundled models, optionally rebuilding and
 Pass `-OnnxRuntimeVersion latest` to try a newer ONNX Runtime release.
 The updater restores missing bundled models from the checkout's commit, or from the matching plugin tag in a release source archive. If a local model differs, the updater stops before building. Update the manifest digest for an intentional change or pass `-Force` to restore the bundled export.
 
+## Optional Ceva inference
+
+The Linux and macOS examples below enable Ceva with `-DDPDFNET_ENABLE_CEVA=ON`. Omit the option for an ONNX Runtime-only build. On Linux x86-64, Linux AArch64, and Apple silicon macOS, CMake verifies the pinned source archive and both weight files, then links the backend into the plugin. ARM64 builds use the SIMDe headers required by libobs. The ARM integer kernels use native NEON dot products. Linux checks for the dot product extension at runtime. All Apple silicon Macs support it. On x64 the runtime checks for AVX2 and FMA.
+
+On Windows x64, build the C DLL with [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw), CMake and Ninja. Put LLVM-MinGW's `bin` on PATH first. The plugin itself still builds with MSVC.
+
+```powershell
+cmake -S cmake/ceva -B build/ceva -G Ninja -DCMAKE_C_COMPILER=x86_64-w64-mingw32-clang -DCMAKE_BUILD_TYPE=Release
+cmake --build build/ceva
+cmake --install build/ceva --prefix "$PWD/build/ceva-sdk"
+.\scripts\build-windows-msvc.ps1 -CevaSdk "$PWD/build/ceva-sdk"
+```
+
+For a Windows CMake plugin build, pass `-DDPDFNET_ENABLE_CEVA=ON` and `-DDPDFNET_CEVA_SDK=<installed SDK>`. The DLL contains both models' weights. The Windows installer copies it alongside the plugin when the plugin imports it. Use the same `-CevaSdk` option when staging a native-enabled Windows release, including with `-SkipBuild`.
+
+The Windows x64 and Apple silicon release workflows include Ceva. **Use fast inference (Ceva W7A8)** starts enabled. Clearing it selects ONNX Runtime FP32. Custom models, builds without Ceva, and CPUs without the required instructions use FP32 automatically. Compare `dpdfnet-processor-benchmark --ceva8 48000` with the same command using the bundled DPDFNet8 ONNX path. Use `--ceva2` for DPDFNet2. Distribution terms for native-enabled builds are in [THIRD_PARTY.md](THIRD_PARTY.md).
+
 ## Manual CMake builds
 
 Use CMake directly for Linux, macOS, custom OBS builds, or contributor workflows.
@@ -59,6 +76,7 @@ Install `patchelf` first so the bundled ONNX Runtime gets a private soname (see 
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
   -Dlibobs_DIR=/usr/lib/cmake/libobs \
   -DONNXRUNTIME_ROOT="/path/to/onnxruntime" \
+  -DDPDFNET_ENABLE_CEVA=ON \
   -DDPDFNET_PLUGIN_DESTINATION=bin/64bit \
   -DDPDFNET_DATA_DESTINATION=data
 cmake --build build
@@ -74,6 +92,7 @@ OBS does not publish development files for macOS, so `cmake/macos` stands in for
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
+  -DDPDFNET_ENABLE_CEVA=ON \
   -Dlibobs_DIR="$PWD/cmake/macos" \
   -DOBS_SOURCE_DIR="/path/to/obs-studio" \
   -DOBS_APP=/Applications/OBS.app \
@@ -87,6 +106,7 @@ cmake --install build --prefix ~/Library/Application\ Support/obs-studio/plugins
 | Option | Default | Description |
 | --- | --- | --- |
 | `DPDFNET_FETCH_KISSFFT` | `ON` | Fetch KissFFT at configure time. |
+| `DPDFNET_ENABLE_CEVA` | `OFF` | Include Ceva W7A8 on Linux x86-64 or AArch64, Windows x64, or Apple silicon macOS. The filter uses it by default when available. |
 | `DPDFNET_PLUGIN_DESTINATION` | `obs-plugins/64bit` (`obs-dpdfnet.plugin/Contents/MacOS` on macOS) | Install destination for the plugin binary. |
 | `DPDFNET_DATA_DESTINATION` | `data/obs-plugins/obs-dpdfnet` (`obs-dpdfnet.plugin/Contents/Resources` on macOS) | Install destination for plugin data files. |
 | `DPDFNET_COPY_RUNTIME_DEPENDENCIES` | `ON` | Copy ONNX Runtime shared libraries next to built targets. |
@@ -121,7 +141,7 @@ The test suite covers both bundled models, malformed model contracts, variable p
 
 ### Processor timing benchmark
 
-Measures processor timing for both models at 44.1, 48, and 96 kHz and writes the report to `build\processor-benchmark.txt`:
+The Windows script measures both models at 44.1, 48, and 96 kHz and writes the report to `build\processor-benchmark.txt`. Native-enabled builds include timings for both ONNX Runtime FP32 and Ceva W7A8 on supported CPUs.
 
 ```powershell
 .\scripts\benchmark-windows.ps1
@@ -146,8 +166,8 @@ Results are written per case under `build\quality-results\`, including listening
 
 [models/](models/) contains the bundled FP32 models derived from Ceva's 48 kHz ONNX exports. The plugin keeps frequency bins and channels in one layout across adjacent DPRNN blocks. The trained weights are preserved. [models/manifest.json](models/manifest.json) identifies the Hugging Face revision, upstream file and digest (`upstreamSha256`), and bundled digest (`sha256`).
 
-- `dpdfnet8_48khz_hr.onnx` — default, best quality, higher CPU usage.
-- `dpdfnet2_48khz_hr.onnx` — lighter CPU alternative.
+- `dpdfnet8_48khz_hr.onnx` is the default. It offers the best quality and uses more CPU.
+- `dpdfnet2_48khz_hr.onnx` uses less CPU.
 
 To reproduce a bundled model, install `onnx==1.21.0` in a Python environment and pass the pinned upstream file to the converter:
 

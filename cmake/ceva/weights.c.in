@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "dpdfnet-ceva.h"
+
+// Include the verified IEEE float arrays directly in read-only storage.
+#if defined(__APPLE__)
+#define WEIGHT_SECTION ".section __TEXT,__const\n"
+#define WEIGHT_PREFIX "_"
+#elif defined(_WIN32)
+#define WEIGHT_SECTION ".section .rdata,\"dr\"\n"
+#define WEIGHT_PREFIX ""
+#else
+#define WEIGHT_SECTION ".section .rodata\n"
+#define WEIGHT_PREFIX ""
+#endif
+__asm__(WEIGHT_SECTION
+        ".balign 32\n" WEIGHT_PREFIX "dpdfnet_weights2:\n.incbin \"@weights2@\"\n"
+        ".balign 32\n" WEIGHT_PREFIX "dpdfnet_weights8:\n.incbin \"@weights8@\"\n.text\n");
+extern const float dpdfnet_weights2[], dpdfnet_weights8[];
+
+dpdfnet_model *dpdfnet_ceva_create(dpdfnet_model_id id) {
+  const dpdfnet_model_info *info = dpdfnet_get_model_info(id);
+  if (!info)
+    return NULL;
+  const float *weights = id == DPDFNET_MODEL_2 ? dpdfnet_weights2 : dpdfnet_weights8;
+  return dpdfnet_create(id, weights, info->weight_floats);
+}

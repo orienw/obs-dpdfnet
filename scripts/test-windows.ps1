@@ -98,6 +98,9 @@ function Read-BuildProvenance {
         "onnxruntime_dpdfnet.dll",
         "onnxruntime_providers_shared.dll"
     )
+    if ($Provenance.cevaEnabled) {
+        $ExpectedArtifacts += "obs-dpdfnet-ceva.dll", "dpdfnet-reference-check.exe"
+    }
     foreach ($ArtifactName in $ExpectedArtifacts) {
         $Entries = @($Provenance.artifacts | Where-Object { $_.path -ceq $ArtifactName })
         if ($Entries.Count -ne 1 -or $Entries[0].sha256 -notmatch '^[0-9a-fA-F]{64}$') {
@@ -219,8 +222,13 @@ Invoke-TestExecutable -Name "obs-dpdfnet-tests" -Arguments @(
     $QualityModel, $LowCpuModel, $Fixtures
 )
 Invoke-TestExecutable -Name "obs-dpdfnet-filter-tests" -Arguments @(
-    $QualityModel, $Fixtures
+    $QualityModel, $Fixtures, (Join-Path $OutputDir "obs-dpdfnet.dll")
 )
+if ($Provenance.cevaEnabled) {
+    & (Join-Path $OutputDir "dpdfnet-reference-check.exe") (Join-Path $Root "models") `
+        (Join-Path $Root "tests\fixtures\speech-reference") --ceva
+    if ($LASTEXITCODE -notin @(0, 77)) { throw "Ceva speech reference failed." }
+}
 python (Join-Path $Root "tests\quality-benchmark-tests.py") `
     (Join-Path $OutputDir "dpdfnet-quality-benchmark.exe") $Fixtures
 if ($LASTEXITCODE -ne 0) { throw "Quality benchmark WAV validation failed" }

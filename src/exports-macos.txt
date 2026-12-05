@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Export only the OBS module entry points. The pattern also matches
-# obs_module_load_locale, which the plugin imports from libobs, so the linker
-# re-exports that one.
-_obs_module_*
+# OBS module entry points defined by this bundle.
+_obs_module_free_locale
+_obs_module_get_string
+_obs_module_load
+_obs_module_set_locale
+_obs_module_set_pointer
+_obs_module_unload
+_obs_module_ver

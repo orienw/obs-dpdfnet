@@ -15,6 +15,11 @@
 #include <stdexcept>
 #include <utility>
 
+#ifdef DPDFNET_FILTER_TEST_HOOKS
+#include <atomic>
+std::atomic<bool> dpdfnet_test_fail_next_resampler{false};
+#endif
+
 namespace {
 constexpr uint32_t MIN_SUPPORTED_SAMPLE_RATE = 8000;
 constexpr uint32_t MAX_SUPPORTED_SAMPLE_RATE = 384000;
@@ -271,10 +276,10 @@ DpdfnetRealtimeCapacity plan_dpdfnet_realtime_capacity(int model_sample_rate,
   return capacity;
 }
 
-DpdfnetModelBundle prepare_dpdfnet_model(const std::string &path) {
+DpdfnetModelBundle prepare_dpdfnet_model(const std::string &path,
+                                         DpdfnetBackend backend) {
   DpdfnetModelBundle bundle;
-  bundle.model =
-      std::make_unique<DpdfnetModel>(std::filesystem::u8path(path));
+  bundle.model = create_dpdfnet_model(std::filesystem::u8path(path), backend);
   std::fill_n(bundle.model->input_spectrum(), bundle.model->spectrum_size(),
               0.0f);
   bundle.model->enhance();
@@ -366,6 +371,10 @@ DpdfnetResamplers prepare_dpdfnet_resamplers(uint32_t native_rate,
       native_rate == static_cast<uint32_t>(model_rate))
     return result;
 
+#ifdef DPDFNET_FILTER_TEST_HOOKS
+  if (dpdfnet_test_fail_next_resampler.exchange(false))
+    throw std::runtime_error("failed to create audio resamplers");
+#endif
   result.input_ =
       create_mono_resampler(native_rate, static_cast<uint32_t>(model_rate));
   result.output_ =
@@ -426,6 +435,7 @@ DpdfnetModelBundle DpdfnetProcessor::replace_model(DpdfnetModelBundle bundle) {
   recovery_hops_ = static_cast<size_t>(hops_in(FAILURE_RECOVERY_SECONDS));
   depth_steps_ = fade_in_hops_ * fade_out_hops_;
   emitted_since_reset_ = false;
+  mix_ramp_remaining_ = 0;
   return old;
 }
 
@@ -519,6 +529,7 @@ void DpdfnetProcessor::reset_audio_state(bool reset_model) {
     buffer.clear();
   realtime_.info_queue.clear();
   emitted_since_reset_ = false;
+  mix_ramp_remaining_ = 0;
   output_packet_offset_ = 0;
   expected_timestamp_ = 0;
   have_timestamp_ = false;
@@ -545,9 +556,26 @@ void DpdfnetProcessor::reset_audio_state(bool reset_model) {
 
 void DpdfnetProcessor::recompute_mix() {
   attenuation_alpha_ = dpdfnet_db_to_amp(-controls_.attenuation_limit_db);
-  dry_gain_ =
-      static_cast<float>((1.0 - controls_.wet_mix) * controls_.output_gain);
-  wet_gain_ = static_cast<float>(controls_.wet_mix * controls_.output_gain);
+  const float dry = controls_.bypass
+                        ? 1.0f
+                        : static_cast<float>((1.0 - controls_.wet_mix) *
+                                             controls_.output_gain);
+  const float wet =
+      controls_.bypass
+          ? 0.0f
+          : static_cast<float>(controls_.wet_mix * controls_.output_gain);
+  if (dry == dry_gain_ && wet == wet_gain_)
+    return;
+  // Retarget from the last emitted gains, even midway through another ramp.
+  const float current_dry = dry_gain_ + mix_ramp_remaining_ * dry_step_;
+  const float current_wet = wet_gain_ + mix_ramp_remaining_ * wet_step_;
+  dry_gain_ = dry;
+  wet_gain_ = wet;
+  if (emitted_since_reset_) {
+    mix_ramp_remaining_ = std::max(1u, sample_rate_ / 100); // 10 ms
+    dry_step_ = (current_dry - dry) / mix_ramp_remaining_;
+    wet_step_ = (current_wet - wet) / mix_ramp_remaining_;
+  }
 }
 
 void DpdfnetProcessor::recompute_path() {
@@ -686,7 +714,8 @@ void DpdfnetProcessor::process_available_hops(size_t &processed_hops,
   // can be heard: nothing has gone out since the last reset, or Bypass, a 0%
   // mix, or a 0 dB limit hides the model.
   const bool enhancement_heard =
-      !controls_.bypass && controls_.wet_mix > 0.0 && attenuation_alpha_ < 1.0f;
+      (wet_gain_ != 0.0f || (mix_ramp_remaining_ && wet_step_ != 0.0f)) &&
+      attenuation_alpha_ < 1.0f;
 
   while (realtime_.input_mono.size() >= window_size) {
     realtime_.input_mono.peek(realtime_.frame.data(), window_size);
@@ -827,12 +856,14 @@ DpdfnetProcessor::pop_output_packet(size_t processed_hops) {
                          : 0;
   result.processed_hops = processed_hops;
 
-  const bool need_dry = controls_.bypass || dry_gain_ != 0.0f;
+  const uint32_t ramp_frames = std::min(info.frames, mix_ramp_remaining_);
+  const bool need_dry = ramp_frames || dry_gain_ != 0.0f;
   if (need_dry)
     realtime_.dry_scratch.resize(info.frames);
 
   for (size_t channel = 0; channel < channels_; ++channel) {
-    output_storage_[channel].resize(info.frames);
+    auto &output = output_storage_[channel];
+    output.resize(info.frames);
     if (need_dry) {
       realtime_.dry_buffers[channel].peek(realtime_.dry_scratch.data(),
                                           info.frames);
@@ -841,37 +872,41 @@ DpdfnetProcessor::pop_output_packet(size_t processed_hops) {
       realtime_.dry_buffers[channel].pop(info.frames);
     }
 
+    for (uint32_t i = 0; i < ramp_frames; ++i) {
+      const uint32_t left = mix_ramp_remaining_ - i - 1;
+      const float dry = dry_gain_ + left * dry_step_;
+      const float wet = wet_gain_ + left * wet_step_;
+      output[i] = realtime_.dry_scratch[i] * dry;
+      if (channel != lfe_channel_)
+        output[i] += realtime_.enhanced_scratch[i] * wet;
+    }
     if (controls_.bypass) {
-      std::copy(realtime_.dry_scratch.begin(), realtime_.dry_scratch.end(),
-                output_storage_[channel].begin());
+      std::copy(realtime_.dry_scratch.begin() + ramp_frames,
+                realtime_.dry_scratch.end(), output.begin() + ramp_frames);
     } else if (channel == lfe_channel_) {
       // The enhanced voice stays out of the LFE channel, which keeps only
       // the dry share of its own input.
-      if (need_dry) {
-        for (uint32_t frame = 0; frame < info.frames; ++frame)
-          output_storage_[channel][frame] =
-              realtime_.dry_scratch[frame] * dry_gain_;
+      if (dry_gain_ != 0.0f) {
+        for (uint32_t frame = ramp_frames; frame < info.frames; ++frame)
+          output[frame] = realtime_.dry_scratch[frame] * dry_gain_;
       } else {
-        std::fill(output_storage_[channel].begin(),
-                  output_storage_[channel].end(), 0.0f);
+        std::fill(output.begin() + ramp_frames, output.end(), 0.0f);
       }
-    } else if (need_dry) {
-      for (uint32_t frame = 0; frame < info.frames; ++frame) {
-        output_storage_[channel][frame] =
-            realtime_.enhanced_scratch[frame] * wet_gain_ +
-            realtime_.dry_scratch[frame] * dry_gain_;
+    } else if (dry_gain_ != 0.0f) {
+      for (uint32_t frame = ramp_frames; frame < info.frames; ++frame) {
+        output[frame] = realtime_.enhanced_scratch[frame] * wet_gain_ +
+                        realtime_.dry_scratch[frame] * dry_gain_;
       }
     } else if (wet_gain_ == 1.0f) {
-      std::copy(realtime_.enhanced_scratch.begin(),
-                realtime_.enhanced_scratch.end(),
-                output_storage_[channel].begin());
+      std::copy(realtime_.enhanced_scratch.begin() + ramp_frames,
+                realtime_.enhanced_scratch.end(), output.begin() + ramp_frames);
     } else {
-      for (uint32_t frame = 0; frame < info.frames; ++frame)
-        output_storage_[channel][frame] =
-            realtime_.enhanced_scratch[frame] * wet_gain_;
+      for (uint32_t frame = ramp_frames; frame < info.frames; ++frame)
+        output[frame] = realtime_.enhanced_scratch[frame] * wet_gain_;
     }
-    result.data[channel] = output_storage_[channel].data();
+    result.data[channel] = output.data();
   }
+  mix_ramp_remaining_ -= ramp_frames;
 
   return result;
 }
@@ -1102,7 +1137,7 @@ DpdfnetProcessorSnapshot DpdfnetProcessor::snapshot() const {
 
 DpdfnetProcessorSnapshot
 make_dpdfnet_snapshot(const DpdfnetProcessorState &state,
-                      const DpdfnetModel *model) {
+                      const DpdfnetInference *model) {
   DpdfnetProcessorSnapshot result;
   result.has_model = state.has_model;
   result.resampling = state.resampling;

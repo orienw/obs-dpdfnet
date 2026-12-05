@@ -11,28 +11,22 @@
 #include <string>
 #include <vector>
 
-class DpdfnetModel {
+enum class DpdfnetBackend { Onnx, Ceva2, Ceva8 };
+
+bool dpdfnet_ceva_available();
+
+class DpdfnetInference {
 public:
-  explicit DpdfnetModel(const std::filesystem::path &model_path);
-
-  // Sends ONNX Runtime's log messages to a callback instead of stderr. Takes
-  // effect only before the first model is created.
-  static void set_logger(OrtLoggingFunction logger);
-
-  // Official ONNX Runtime builds for macOS and Linux send telemetry to
-  // Microsoft unless ORT_DISABLE_TELEMETRY is set when the first model is
-  // created. Sets it to 1 unless it is already set. Returns false if that
-  // failed.
-  static bool disable_telemetry();
+  virtual ~DpdfnetInference() = default;
+  DpdfnetInference(const DpdfnetInference &) = delete;
+  DpdfnetInference &operator=(const DpdfnetInference &) = delete;
 
   void reset() noexcept;
 
   // Run one hop. The caller fills input_spectrum() with the noisy spectrum
   // (interleaved [r,i]), calls enhance(), then reads the enhanced spectrum from
-  // output_spectrum(). Both buffers are bound as the ONNX tensors via
-  // IoBinding, so there is no per-hop tensor allocation or output copy; the
-  // recurrent state ping-pongs between two preallocated buffers instead of
-  // being copied back.
+  // output_spectrum(). The recurrent state ping-pongs between preallocated
+  // buffers, with an immutable initial state for allocation-free resets.
   void enhance();
 
   float *input_spectrum() { return in_spec_.data(); }
@@ -53,7 +47,56 @@ public:
   const std::string &profile() const { return profile_; }
   const std::filesystem::path &path() const { return model_path_; }
 
+  DpdfnetBackend backend() const { return backend_; }
+  const char *backend_name() const {
+    return backend_ == DpdfnetBackend::Onnx ? "ONNX Runtime FP32" : "Ceva W7A8";
+  }
+
+protected:
+  DpdfnetInference(const std::filesystem::path &path, DpdfnetBackend backend);
+  void allocate_buffers();
+  std::filesystem::path model_path_;
+  std::vector<float> initial_state_;
+  std::vector<float> in_spec_;
+  std::vector<float> out_spec_;
+  std::vector<float> state_a_;
+  std::vector<float> state_b_;
+  bool use_initial_state_ = true;
+  int parity_ = 0;
+
+  int sample_rate_ = 48000;
+  int n_fft_ = 960;
+  int hop_size_ = 480;
+  int freq_bins_ = 481;
+  int output_delay_hops_ = 0;
+  std::string name_;
+  std::string profile_;
+
 private:
+  virtual void run(std::vector<float> &next_state) = 0;
+  DpdfnetBackend backend_;
+};
+
+std::unique_ptr<DpdfnetInference>
+create_dpdfnet_model(const std::filesystem::path &path, DpdfnetBackend backend);
+
+class DpdfnetModel final : public DpdfnetInference {
+public:
+  explicit DpdfnetModel(const std::filesystem::path &model_path);
+
+  // Sends ONNX Runtime's log messages to a callback instead of stderr. Takes
+  // effect only before the first model is created.
+  static void set_logger(OrtLoggingFunction logger);
+
+  // Official ONNX Runtime builds for macOS and Linux send telemetry to
+  // Microsoft unless ORT_DISABLE_TELEMETRY is set when the first model is
+  // created. Sets it to 1 unless it is already set. Returns false if that
+  // failed.
+  static bool disable_telemetry();
+
+private:
+  void run(std::vector<float> &next_state) override;
+
   // Declared first so it runs before any member calls into ONNX Runtime.
   struct RuntimeCheck {
     RuntimeCheck();
@@ -68,7 +111,6 @@ private:
                                              size_t expected, const char *key);
 
   RuntimeCheck runtime_check_;
-  std::filesystem::path model_path_;
   Ort::AllocatorWithDefaultOptions allocator_;
   Ort::SessionOptions session_options_;
   std::unique_ptr<Ort::Session> session_;
@@ -79,11 +121,6 @@ private:
   std::string out_spec_name_;
   std::string out_state_name_;
 
-  std::vector<float> initial_state_;
-  std::vector<float> in_spec_;
-  std::vector<float> out_spec_;
-  std::vector<float> state_a_;
-  std::vector<float> state_b_;
   std::vector<int64_t> spec_shape_;
   std::vector<int64_t> state_shape_;
 
@@ -95,14 +132,4 @@ private:
   std::optional<Ort::IoBinding> binding_initial_;
   std::optional<Ort::IoBinding> binding_a_;
   std::optional<Ort::IoBinding> binding_b_;
-  bool use_initial_state_ = true;
-  int parity_ = 0;
-
-  int sample_rate_ = 48000;
-  int n_fft_ = 960;
-  int hop_size_ = 480;
-  int freq_bins_ = 481;
-  int output_delay_hops_ = 0;
-  std::string name_;
-  std::string profile_;
 };

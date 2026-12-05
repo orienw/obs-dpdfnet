@@ -2,6 +2,10 @@
 
 #include "dpdfnet-model.hpp"
 
+#ifdef DPDFNET_HAVE_CEVA
+#include <dpdfnet-ceva.h>
+#endif
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -127,15 +131,26 @@ Ort::Env &DpdfnetModel::env() {
   return instance;
 }
 
+DpdfnetInference::DpdfnetInference(const std::filesystem::path &path,
+                                   DpdfnetBackend backend)
+    : model_path_(path), backend_(backend) {
+  name_ = path.stem().u8string();
+  if (name_.empty())
+    name_ = path.filename().u8string();
+}
+
+void DpdfnetInference::allocate_buffers() {
+  in_spec_.resize(static_cast<size_t>(freq_bins_) * 2);
+  out_spec_.resize(in_spec_.size());
+  state_a_ = initial_state_;
+  state_b_ = initial_state_;
+}
+
 DpdfnetModel::DpdfnetModel(const std::filesystem::path &model_path)
-    : model_path_(model_path) {
+    : DpdfnetInference(model_path, DpdfnetBackend::Onnx) {
   if (!std::filesystem::is_regular_file(model_path_))
     throw std::runtime_error("ONNX model file does not exist: " +
                              model_path_.u8string());
-
-  name_ = model_path_.stem().u8string();
-  if (name_.empty())
-    name_ = model_path_.filename().u8string();
 
   session_options_.SetIntraOpNumThreads(1);
   session_options_.SetInterOpNumThreads(1);
@@ -249,11 +264,7 @@ DpdfnetModel::DpdfnetModel(const std::filesystem::path &model_path)
   memory_info_ =
       Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
 
-  const size_t spec_n = static_cast<size_t>(freq_bins_) * 2;
-  in_spec_.assign(spec_n, 0.0f);
-  out_spec_.assign(spec_n, 0.0f);
-  state_a_ = initial_state_;
-  state_b_ = initial_state_;
+  allocate_buffers();
 
   spec_in_val_ = Ort::Value::CreateTensor<float>(
       memory_info_, in_spec_.data(), in_spec_.size(), spec_shape_.data(),
@@ -295,19 +306,22 @@ DpdfnetModel::DpdfnetModel(const std::filesystem::path &model_path)
   reset();
 }
 
-void DpdfnetModel::reset() noexcept {
+void DpdfnetInference::reset() noexcept {
   use_initial_state_ = true;
   parity_ = 0;
 }
 
-void DpdfnetModel::enhance() {
+void DpdfnetModel::run(std::vector<float> &) {
   Ort::IoBinding &binding = use_initial_state_
                                 ? *binding_initial_
                                 : (parity_ == 0 ? *binding_a_ : *binding_b_);
   session_->Run(Ort::RunOptions{nullptr}, binding);
+}
 
-  const auto &next_state =
+void DpdfnetInference::enhance() {
+  auto &next_state =
       use_initial_state_ ? state_a_ : (parity_ == 0 ? state_b_ : state_a_);
+  run(next_state);
   if (!all_finite(out_spec_))
     throw std::runtime_error(
         "DPDFNet model produced non-finite spectrum output");
@@ -385,4 +399,65 @@ std::vector<float> DpdfnetModel::parse_float_list(const std::string &value,
   }
 
   return out;
+}
+
+bool dpdfnet_ceva_available() {
+#ifdef DPDFNET_HAVE_CEVA
+  return dpdfnet_cpu_supported() != 0;
+#else
+  return false;
+#endif
+}
+
+#ifdef DPDFNET_HAVE_CEVA
+namespace {
+class CevaModel final : public DpdfnetInference {
+public:
+  CevaModel(const std::filesystem::path &path, DpdfnetBackend backend)
+      : DpdfnetInference(path, backend) {
+    const auto id =
+        backend == DpdfnetBackend::Ceva2 ? DPDFNET_MODEL_2 : DPDFNET_MODEL_8;
+    const auto *info = dpdfnet_get_model_info(id);
+    context_.reset(dpdfnet_ceva_create(id));
+    if (!context_)
+      throw std::runtime_error("could not create the Ceva inference context");
+
+    name_ = info->name;
+    sample_rate_ = static_cast<int>(info->sample_rate);
+    hop_size_ = static_cast<int>(info->hop_samples);
+    freq_bins_ = static_cast<int>(info->spectrum_floats / 2);
+    n_fft_ = 2 * (freq_bins_ - 1);
+    output_delay_hops_ = 4;
+    initial_state_.resize(info->state_floats);
+    dpdfnet_init_state(id, initial_state_.data());
+    allocate_buffers();
+  }
+
+private:
+  void run(std::vector<float> &next_state) override {
+    // Ceva requires finite input before its activation quantization.
+    if (!all_finite(in_spec_))
+      throw std::runtime_error("non-finite input to the Ceva model");
+    if (dpdfnet_process(context_.get(), in_spec_.data(),
+                        recurrent_state().data(), out_spec_.data(),
+                        next_state.data()) != 0)
+      throw std::runtime_error("Ceva inference failed");
+  }
+
+  std::unique_ptr<dpdfnet_model, decltype(&dpdfnet_destroy)> context_{
+      nullptr, dpdfnet_destroy};
+};
+} // namespace
+#endif
+
+std::unique_ptr<DpdfnetInference>
+create_dpdfnet_model(const std::filesystem::path &path,
+                     DpdfnetBackend backend) {
+#ifdef DPDFNET_HAVE_CEVA
+  if (backend != DpdfnetBackend::Onnx && dpdfnet_ceva_available())
+    return std::make_unique<CevaModel>(path, backend);
+#else
+  (void)backend;
+#endif
+  return std::make_unique<DpdfnetModel>(path);
 }

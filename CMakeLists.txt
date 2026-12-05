@@ -27,6 +27,7 @@ option(DPDFNET_BUILD_STREAM_DUMP "Build the standalone DPDFNet stream parity dum
 option(DPDFNET_BUILD_QUALITY_BENCHMARK "Build the opt-in local quality benchmark" OFF)
 option(DPDFNET_BUILD_PROCESSOR_BENCHMARK "Build the processor timing benchmark" OFF)
 option(DPDFNET_BUILD_TESTS "Build processor, model contract, and filter lifecycle tests" OFF)
+option(DPDFNET_ENABLE_CEVA "Include the Ceva W7A8 backend on supported targets" OFF)
 option(DPDFNET_COPY_RUNTIME_DEPENDENCIES "Copy ONNX Runtime shared libraries next to CMake-built binaries" ON)
 option(DPDFNET_INSTALL_RUNTIME_DEPENDENCIES "Install ONNX Runtime shared libraries with the OBS plugin" ON)
 option(DPDFNET_WARNINGS_AS_ERRORS "Fail on compiler warnings in this project's own code" OFF)
@@ -139,7 +140,11 @@ else()
   set(DPDFNET_KISSFFT_TARGET kissfft::kissfft)
 endif()
 
-# Copies ONNX Runtime next to a target, or the given libraries instead.
+if(DPDFNET_ENABLE_CEVA)
+  add_subdirectory(cmake/ceva)
+endif()
+
+# Copies the runtime libraries next to a target.
 function(dpdfnet_copy_runtime_dependencies target)
   if(NOT DPDFNET_COPY_RUNTIME_DEPENDENCIES)
     return()
@@ -148,6 +153,9 @@ function(dpdfnet_copy_runtime_dependencies target)
   set(runtime_dependencies ${ARGN})
   if(NOT runtime_dependencies)
     set(runtime_dependencies ${ONNXRUNTIME_RUNTIME_DEPENDENCIES})
+  endif()
+  if(TARGET dpdfnet-ceva AND WIN32)
+    list(APPEND runtime_dependencies "$<TARGET_FILE:dpdfnet-ceva>")
   endif()
   foreach(runtime_dependency IN LISTS runtime_dependencies)
     add_custom_command(TARGET ${target} POST_BUILD
@@ -278,6 +286,7 @@ if(DPDFNET_BUILD_TESTS)
   target_link_libraries(obs-dpdfnet-tests PRIVATE
     OBS::libobs
     ONNXRuntime::ONNXRuntime
+    Threads::Threads
     ${DPDFNET_KISSFFT_TARGET}
   )
   if(DPDFNET_PLATFORM_COMPILE_DEFINITIONS)
@@ -295,6 +304,7 @@ if(DPDFNET_BUILD_TESTS)
     src/dpdfnet-settings.cpp
     src/stft.cpp
   )
+  add_dependencies(obs-dpdfnet-filter-tests obs-dpdfnet)
   target_compile_definitions(obs-dpdfnet-filter-tests PRIVATE
     PLUGIN_NAME="obs-dpdfnet"
     PLUGIN_VERSION="${DPDFNET_PLUGIN_VERSION}"
@@ -316,6 +326,12 @@ if(DPDFNET_BUILD_TESTS)
     set_property(TARGET obs-dpdfnet-filter-tests APPEND PROPERTY LINK_DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/filter-allocations.ld"
     )
+    if(TARGET dpdfnet-ceva)
+      # Ceva is C and links statically here. Include its heap calls in the probe.
+      target_link_options(obs-dpdfnet-filter-tests PRIVATE
+        "LINKER:--wrap=malloc,--wrap=calloc,--wrap=realloc")
+      target_compile_definitions(obs-dpdfnet-filter-tests PRIVATE DPDFNET_WRAP_C_ALLOCATIONS)
+    endif()
   elseif(APPLE)
     # The same on macOS, where every library would otherwise bind to the
     # allocation operators the executable exports.
@@ -371,11 +387,18 @@ if(DPDFNET_BUILD_TESTS)
   add_test(NAME filter-integration COMMAND obs-dpdfnet-filter-tests
     "${CMAKE_CURRENT_SOURCE_DIR}/models/dpdfnet8_48khz_hr.onnx"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/model-contract"
+    $<TARGET_FILE:obs-dpdfnet>
   )
   add_test(NAME speech-reference COMMAND dpdfnet-reference-check
     "${CMAKE_CURRENT_SOURCE_DIR}/models"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/speech-reference"
   )
+  if(TARGET dpdfnet-ceva)
+    add_test(NAME ceva-speech-reference COMMAND dpdfnet-reference-check
+      "${CMAKE_CURRENT_SOURCE_DIR}/models"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/speech-reference" --ceva)
+    set_tests_properties(ceva-speech-reference PROPERTIES SKIP_RETURN_CODE 77)
+  endif()
   set(dpdfnet_test_names processor filter-integration)
 
   if(DPDFNET_BUILD_QUALITY_BENCHMARK)
@@ -445,6 +468,19 @@ if(DPDFNET_BUILD_TESTS)
       ENVIRONMENT_MODIFICATION
         "PATH=path_list_prepend:$<TARGET_FILE_DIR:OBS::libobs>"
     )
+  endif()
+endif()
+
+if(TARGET dpdfnet-ceva)
+  foreach(target obs-dpdfnet dpdfnet-processor-benchmark obs-dpdfnet-tests
+                 obs-dpdfnet-filter-tests dpdfnet-reference-check)
+    if(TARGET ${target})
+      target_link_libraries(${target} PRIVATE dpdfnet-ceva)
+      target_compile_definitions(${target} PRIVATE DPDFNET_HAVE_CEVA)
+    endif()
+  endforeach()
+  if(WIN32)
+    install(FILES "$<TARGET_FILE:dpdfnet-ceva>" DESTINATION "${DPDFNET_PLUGIN_DESTINATION}")
   endif()
 endif()
 
@@ -534,7 +570,11 @@ install(FILES LICENSE THIRD_PARTY.md
 
 install(DIRECTORY LICENSES
   DESTINATION "${DPDFNET_DATA_DESTINATION}"
+  PATTERN "GPL-3.0.txt" EXCLUDE
 )
+if(TARGET dpdfnet-ceva)
+  install(FILES LICENSES/GPL-3.0.txt DESTINATION "${DPDFNET_DATA_DESTINATION}/LICENSES")
+endif()
 
 # On Windows this ships ONNX Runtime under its stock name. Unlike the
 # PowerShell release path, it does not rename onnxruntime.dll, so a

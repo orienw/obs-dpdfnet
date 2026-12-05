@@ -8,7 +8,8 @@ param(
     [string]$Configuration = "Release",
     [string]$PluginVersion = "",
     [string]$BuildDir = "",
-    [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$OnnxRuntimeSha256
+    [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$OnnxRuntimeSha256,
+    [string]$CevaSdk = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -417,6 +418,15 @@ $defines = @(
     "/D_WINDOWS"
 )
 
+$CevaLibraries = @()
+if ($CevaSdk) {
+    $CevaSdk = (Resolve-Path -LiteralPath $CevaSdk).Path
+    $CevaLibraries += (Join-Path $CevaSdk "lib\obs-dpdfnet-ceva.lib")
+    $includeArgs += "/I$(Join-Path $CevaSdk 'include')"
+    $defines += "/DDPDFNET_HAVE_CEVA"
+    Copy-Item -LiteralPath (Join-Path $CevaSdk "bin\obs-dpdfnet-ceva.dll") -Destination $OutputDir -Force
+}
+
 $compileArgs = @(
     "/nologo",
     "/std:c++17",
@@ -439,7 +449,7 @@ $compileArgs = @(
     "/IMPLIB:$pluginLib",
     $obsLib,
     $onnxRenamedLib
-)
+) + $CevaLibraries
 
 & cl.exe @compileArgs
 if ($LASTEXITCODE -ne 0) {
@@ -476,7 +486,7 @@ function Invoke-NativeExecutableBuild {
         "/NOLOGO",
         "/DEBUG:FULL",
         "/PDB:$OutputDir\$Name.pdb"
-    ) + $Libraries
+    ) + $Libraries + $CevaLibraries
 
     & cl.exe @Arguments
     if ($LASTEXITCODE -ne 0) {
@@ -508,6 +518,13 @@ Invoke-NativeExecutableBuild `
     -Name "dpdfnet-model-contract-test" `
     -Sources (@((Join-Path $Root "tests\model-contract-test.cpp")) + $ModelSources) `
     -Libraries @($onnxRenamedLib)
+
+if ($CevaSdk) {
+    Invoke-NativeExecutableBuild `
+        -Name "dpdfnet-reference-check" `
+        -Sources (@((Join-Path $Root "tools\reference-check.cpp")) + $DspSources) `
+        -Libraries @($obsLib, $onnxRenamedLib)
+}
 
 Invoke-NativeExecutableBuild `
     -Name "dpdfnet-onnxruntime-version" `
@@ -609,6 +626,9 @@ if ($Git) {
                 $onnxRenamedDll,
                 "onnxruntime_providers_shared.dll"
             )
+            if ($CevaSdk) {
+                $ArtifactNames += "obs-dpdfnet-ceva.dll", "dpdfnet-reference-check.exe"
+            }
             $Artifacts = foreach ($ArtifactName in $ArtifactNames) {
                 $ArtifactPath = Join-Path $OutputDir $ArtifactName
                 if (!(Test-Path $ArtifactPath -PathType Leaf)) {
@@ -634,6 +654,7 @@ if ($Git) {
                 onnxRuntimeArchiveSha256 = $OnnxRuntimeArchiveSha256
                 configuration = $Configuration
                 architecture = "x64"
+                cevaEnabled = [bool]$CevaSdk
                 artifacts = @($Artifacts)
             }
             $BuildProvenance |

@@ -31,6 +31,19 @@ Not part of the plugin.
 
 ## Downloaded Dependencies
 
+- Ceva DPDFNet optimized inference and both W7A8 models, Apache-2.0.
+  Native-enabled builds compile the C kernels and embed the matching weights
+  from [optimized_inference at 8f26a6e](https://github.com/ceva-ip/DPDFNet/tree/8f26a6edbd0199778c19af83ac91672b4ed48ed6/optimized_inference).
+  The obs-dpdfnet patch moves recurrent scratch storage into the model context.
+  The Apple silicon and Linux ARM64 port uses SIMDe for floating-point kernels
+  and NEON signed dot products for quantized matrices. The x64 builds use
+  the C intrinsics on Linux and Windows.
+  The Apache license is in `LICENSES/Apache-2.0.txt`.
+  Distribute the combined plugin under GPLv3 using the plugin's
+  GPL-2.0-or-later grant. Include `LICENSES/GPL-3.0.txt`, the notices, and
+  provide the corresponding source, including the pinned Ceva sources,
+  weights, patches, and build scripts.
+  See [Apache's GPL compatibility guidance](https://www.apache.org/licenses/GPL-compatibility.html).
 - OBS Studio development headers and runtime APIs, GPL-2.0-or-later.
   - Source: `https://github.com/obsproject/obs-studio`
   - License text: `LICENSE`

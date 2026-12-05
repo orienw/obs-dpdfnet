@@ -24,8 +24,9 @@ uint64_t percentile(const std::vector<uint64_t> &values, double fraction) {
 
 int main(int argc, char **argv) {
   if (argc != 3) {
-    std::cerr << "usage: dpdfnet-processor-benchmark <model.onnx> "
-                 "<sample-rate>\n";
+    std::cerr
+        << "usage: dpdfnet-processor-benchmark <model.onnx|--ceva2|--ceva8> "
+           "<sample-rate>\n";
     return 2;
   }
 
@@ -37,7 +38,16 @@ int main(int argc, char **argv) {
 
     DpdfnetProcessor processor;
     processor.set_format(sample_rate, 1);
-    auto model = prepare_dpdfnet_model(model_path);
+    auto backend = DpdfnetBackend::Onnx;
+    if (model_path == "--ceva2" || model_path == "--ceva8") {
+      if (!dpdfnet_ceva_available()) {
+        std::cout << "Ceva inference is unavailable on this build or CPU\n";
+        return 77;
+      }
+      backend = model_path == "--ceva2" ? DpdfnetBackend::Ceva2
+                                        : DpdfnetBackend::Ceva8;
+    }
+    auto model = prepare_dpdfnet_model(model_path, backend);
     const std::string model_name = model.model->name();
     const int model_rate = model.model->sample_rate();
     const int model_hop = model.model->hop_size();
@@ -97,6 +107,7 @@ int main(int argc, char **argv) {
 
     std::sort(durations.begin(), durations.end());
     std::cout << "model=" << model_name << "\n"
+              << "backend=" << processor.model()->backend_name() << "\n"
               << "sample_rate=" << sample_rate << "\n"
               << "packet_frames=" << frames << "\n"
               << "warmup_packets=" << warmup_packets << "\n"

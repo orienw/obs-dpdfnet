@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <random>
@@ -48,6 +49,49 @@ DpdfnetProcessor make_processor(const std::string &model_path,
         prepare_dpdfnet_resamplers(sample_rate, model_rate, model_hop));
   }
   return processor;
+}
+
+void test_native_instances(const std::string &path, DpdfnetBackend backend) {
+  auto first = create_dpdfnet_model(std::filesystem::u8path(path), backend);
+  if (!dpdfnet_ceva_available()) {
+    require(first->backend() == DpdfnetBackend::Onnx,
+            "CPU or build fallback failed");
+    first->enhance();
+    return;
+  }
+  auto second = create_dpdfnet_model(std::filesystem::u8path(path), backend);
+  require(first->backend() == backend && second->backend() == backend,
+          "native model unavailable on a supported CPU");
+  const auto run = [](DpdfnetInference &model, unsigned seed) {
+    std::vector<float> trace;
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> sample(-0.25f, 0.25f);
+    for (int hop = 0; hop < 32; ++hop) {
+      for (size_t i = 0; i < model.spectrum_size(); ++i)
+        model.input_spectrum()[i] = sample(rng);
+      model.enhance();
+      trace.insert(trace.end(), model.output_spectrum(),
+                   model.output_spectrum() + model.spectrum_size());
+    }
+    const auto &state = model.recurrent_state();
+    trace.insert(trace.end(), state.begin(), state.end());
+    return trace;
+  };
+  const auto initial = first->recurrent_state();
+  const auto expected_a = run(*first, 7);
+  const auto expected_b = run(*second, 21);
+  require(expected_a != expected_b,
+          "native test inputs produced identical traces");
+  first->reset();
+  second->reset();
+  require(first->recurrent_state() == initial &&
+              second->recurrent_state() == initial,
+          "reset did not restore the native normalization state");
+  auto parallel_a =
+      std::async(std::launch::async, [&] { return run(*first, 7); });
+  const auto parallel_b = run(*second, 21);
+  require(parallel_a.get() == expected_a && parallel_b == expected_b,
+          "concurrent native outputs or states differed from serial execution");
 }
 
 void test_ring() {
@@ -1718,10 +1762,75 @@ std::vector<float> make_signal(size_t frames, int kind) {
   return signal;
 }
 
-// Bypass changes only which lane reaches the output. The model keeps running
-// underneath, so turning Bypass off again continues exactly where a stream
-// that never bypassed would be, and Bypass itself matches a stream that
-// always did.
+void test_mix_ramps(const std::filesystem::path &fixtures) {
+  for (uint32_t rate : {48000, 96000}) {
+    auto processor = make_processor(
+        (fixtures / "valid_delayed_silence.onnx").string(), rate, 2);
+    DpdfnetControls controls;
+    controls.attenuation_limit_db = 60.0;
+    controls.wet_mix = 0.0;
+    processor.set_controls(controls);
+    std::vector<float> input(rate / 100, 0.125f);
+    DpdfnetAudioPacket packet;
+    packet.data[0] = packet.data[1] = input.data();
+    packet.frames = static_cast<uint32_t>(input.size());
+    packet.timestamp = NS_PER_SECOND;
+    const auto feed = [&] {
+      const auto result = processor.process(packet);
+      packet.timestamp += 10'000'000;
+      require(result.event == DpdfnetEvent::None, "mix ramp processing failed");
+      return result;
+    };
+    for (int i = 0; i < 24; ++i)
+      feed();
+    const auto check_ramp = [&](float from, float to) {
+      processor.set_controls(controls);
+      size_t samples = 0;
+      for (int i = 0; i < 3; ++i) {
+        const auto result = feed();
+        require(result.disposition == DpdfnetDisposition::Processed,
+                "mix ramp interrupted output");
+        for (uint32_t frame = 0; frame < result.frames; ++frame) {
+          const float t = std::min(1.0f, static_cast<float>(++samples) /
+                                             static_cast<float>(rate / 100));
+          const float expected = from + t * (to - from);
+          for (size_t ch = 0; ch < 2; ++ch)
+            require(nearly_equal(result.data[ch][frame], expected, 2e-5f),
+                    "gain or wet mix stepped or ramped at the wrong rate");
+        }
+      }
+      require(samples > rate / 100, "mix ramp never reached its target");
+    };
+    controls.output_gain = 2.0f;
+    check_ramp(0.125f, 0.25f);
+    controls.wet_mix = 1.0;
+    check_ramp(0.25f, 0.00025f);
+
+    controls.wet_mix = 0.0;
+    processor.set_controls(controls);
+    if (rate == 48000) {
+      processor.reset_stream();
+    } else {
+      processor.set_format(48000, 1);
+      processor.release_invalid_resamplers();
+      packet.frames = 480;
+    }
+    size_t emitted = 0;
+    for (int i = 0; i < 12; ++i) {
+      const auto result = feed();
+      if (result.disposition != DpdfnetDisposition::Processed)
+        continue;
+      for (uint32_t frame = 0; frame < result.frames; ++frame)
+        require(result.data[0][frame] == 0.25f,
+                "stream or format reset retained the previous mix ramp");
+      emitted += result.frames;
+    }
+    require(emitted >= 480, "post-reset mix test saw no audio");
+  }
+}
+
+// Compare the transition with both reference lanes, then require the same
+// samples as a model that ran continuously under the new setting.
 void test_bypass_keeps_model_warm(const std::string &model_path) {
   DpdfnetProcessor toggled = make_processor(model_path);
   DpdfnetProcessor enhanced = make_processor(model_path);
@@ -1744,7 +1853,19 @@ void test_bypass_keeps_model_warm(const std::string &model_path) {
     const auto result = toggled.process(packet);
     const auto reference_enhanced = enhanced.process(packet);
     const auto reference_bypassed = bypassed.process(packet);
-    if (index >= 30 && index < 60) {
+    if (index == 30 || index == 60) {
+      require(result.frames == frames && reference_bypassed.frames == frames &&
+                  reference_enhanced.frames == frames,
+              "bypass toggle interrupted output");
+      for (uint32_t i = 0; i < frames; ++i) {
+        const float t = static_cast<float>(i + 1) / frames;
+        const float dry = index == 30 ? t : 1.0f - t;
+        const float expected = dry * reference_bypassed.data[0][i] +
+                               (1.0f - dry) * reference_enhanced.data[0][i];
+        require(nearly_equal(result.data[0][i], expected),
+                "bypass toggle did not crossfade the two warm lanes");
+      }
+    } else if (index > 30 && index < 60) {
       compared_bypassed += compare_results(result, reference_bypassed);
     } else {
       const size_t compared = compare_results(result, reference_enhanced);
@@ -2187,6 +2308,18 @@ int main(int argc, char **argv) {
   const std::string low_cpu_model = argv[2];
   const std::filesystem::path fixtures = argv[3];
   bool passed = true;
+  passed =
+      run_test("DPDFNet2 native state isolation and fallback",
+               [&] {
+                 test_native_instances(low_cpu_model, DpdfnetBackend::Ceva2);
+               }) &&
+      passed;
+  passed =
+      run_test("DPDFNet8 native state isolation and fallback",
+               [&] {
+                 test_native_instances(quality_model, DpdfnetBackend::Ceva8);
+               }) &&
+      passed;
   passed = run_test("ring", test_ring) && passed;
   passed =
       run_test("realtime budget guard", test_realtime_budget_guard) && passed;
@@ -2269,6 +2402,9 @@ int main(int argc, char **argv) {
                     [&] {
                       test_output_storage_survives_format_update(low_cpu_model);
                     }) &&
+           passed;
+  passed = run_test("output gain and wet mix ramps",
+                    [&] { test_mix_ramps(fixtures); }) &&
            passed;
   passed = run_test("bypass keeps the model warm",
                     [&] { test_bypass_keeps_model_warm(low_cpu_model); }) &&

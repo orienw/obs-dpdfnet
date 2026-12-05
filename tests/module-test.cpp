@@ -106,10 +106,14 @@ void run(const char *module_path, const char *data_path) {
     obs_properties_t *properties = obs_source_properties(filter);
     require(properties != nullptr, "filter returned no properties");
     require_translated(properties);
+    const bool fast_available =
+        obs_property_enabled(obs_properties_get(properties, "fast_mode"));
     obs_properties_destroy(properties);
 
     const std::string loaded = summary_of(filter);
-    require(loaded.rfind("Active\nDPDFNet8", 0) == 0,
+    require(loaded.rfind(fast_available ? "Active\nDPDFNet8, Ceva W7A8"
+                                        : "Active\nDPDFNet8, ONNX Runtime FP32",
+                         0) == 0,
             "default settings did not load the bundled DPDFNet8 model: " +
                 loaded);
 
@@ -134,6 +138,14 @@ void run(const char *module_path, const char *data_path) {
     const std::string processed = summary_of(filter);
     require(processed.find("% processing load") != std::string::npos,
             "the installed plugin did not process audio: " + processed);
+
+    obs_data_t *settings = obs_data_create();
+    obs_data_set_bool(settings, "fast_mode", false);
+    obs_source_update(filter, settings);
+    obs_data_release(settings);
+    const auto selected = summary_of(filter);
+    require(selected.rfind("Active\nDPDFNet8, ONNX Runtime FP32", 0) == 0,
+            "turning off fast inference did not select FP32: " + selected);
   } catch (...) {
     obs_source_filter_remove(source, filter);
     obs_source_release(filter);

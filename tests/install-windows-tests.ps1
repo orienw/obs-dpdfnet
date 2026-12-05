@@ -15,7 +15,7 @@ function Write-TestFile {
 }
 
 function Write-TestPlugin {
-    param([string]$RuntimeName)
+    param([string]$RuntimeName, [switch]$Ceva)
 
     # A PE32+ image with one section and two DLL import descriptors.
     $Bytes = New-Object byte[] 1024
@@ -47,7 +47,8 @@ function Write-TestPlugin {
         $Writer.BaseStream.Position = 0x220
         $Writer.Write([uint32]0x10a0)
         $Writer.BaseStream.Position = 0x280
-        $Writer.Write([System.Text.Encoding]::ASCII.GetBytes("KERNEL32.dll`0"))
+        $Import = if ($Ceva) { "obs-dpdfnet-ceva.dll" } else { "KERNEL32.dll" }
+        $Writer.Write([System.Text.Encoding]::ASCII.GetBytes("$Import`0"))
         $Writer.BaseStream.Position = 0x2a0
         $Writer.Write([System.Text.Encoding]::ASCII.GetBytes("$RuntimeName`0"))
     } finally {
@@ -82,7 +83,8 @@ try {
     foreach ($RelativePath in $SourceFiles) {
         Write-TestFile (Join-Path $SourceRoot $RelativePath) "new $RelativePath"
     }
-    Write-TestPlugin "onnxruntime_dpdfnet.dll"
+    Write-TestPlugin "onnxruntime_dpdfnet.dll" -Ceva
+    Write-TestFile (Join-Path $BuildDir "Release\obs-dpdfnet-ceva.dll") "native"
     foreach ($RelativePath in @(
         "bin\64bit\obs-dpdfnet.dll",
         "bin\64bit\onnxruntime.dll",
@@ -95,6 +97,7 @@ try {
     $MissingAssets = @(
         @{ Path = "build\Release\obs-dpdfnet.dll"; Error = "Could not find obs-dpdfnet.dll" },
         @{ Path = "build\Release\onnxruntime_dpdfnet.dll"; Error = "ONNX Runtime was not found" },
+        @{ Path = "build\Release\obs-dpdfnet-ceva.dll"; Error = "Required Ceva backend DLL is missing" },
         @{ Path = "third_party\onnxruntime\LICENSE"; Error = "ONNX Runtime's LICENSE is missing" },
         @{ Path = "third_party\onnxruntime\ThirdPartyNotices.txt"; Error = "ONNX Runtime's ThirdPartyNotices.txt is missing" },
         @{ Path = "data\locale\en-US.ini"; Error = "Required install file is missing" },
@@ -131,6 +134,7 @@ try {
         "bin\64bit\obs-dpdfnet.dll",
         "bin\64bit\onnxruntime_dpdfnet.dll",
         "bin\64bit\onnxruntime_providers_shared.dll",
+        "bin\64bit\obs-dpdfnet-ceva.dll",
         "data\locale\en-US.ini",
         "data\ONNXRuntime-LICENSE.txt",
         "data\ThirdPartyNotices.txt",
@@ -155,6 +159,9 @@ try {
         -Destination (Join-Path $SourceRoot "build\Release\onnxruntime.dll")
     Write-TestPlugin "onnxruntime.dll"
     & $Installer -BuildDir $BuildDir -PluginRoot $PluginRoot
+    if (Test-Path -LiteralPath (Join-Path $PluginRoot "bin\64bit\obs-dpdfnet-ceva.dll")) {
+        throw "The ORT-only build retained the old Ceva DLL."
+    }
     if (!(Test-Path -LiteralPath (Join-Path $PluginRoot "bin\64bit\onnxruntime.dll")) -or
         (Test-Path -LiteralPath (Join-Path $PluginRoot "bin\64bit\onnxruntime_dpdfnet.dll"))) {
         throw "CMake install did not replace the private runtime with the stock runtime."

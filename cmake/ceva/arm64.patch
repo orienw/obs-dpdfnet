@@ -1,0 +1,167 @@
+--- a/src/common/avx2.c
++++ b/src/common/avx2.c
+@@ -1,4 +1,5 @@
+ #include "internal.h"
+-#include <immintrin.h>
++/* Modified by obs-dpdfnet for ARM64 NEON. */
++#include "arm64-neon.h"
+ #include <math.h>
+ 
+--- a/src/common/int8.c
++++ b/src/common/int8.c
+@@ -1,5 +1,6 @@
+ /* Final W7A8 packing and one-time dispatch for the quantized kernels. */
+ #include "internal.h"
+-#include <immintrin.h>
++/* Modified by obs-dpdfnet for ARM64 NEON. */
++#include "arm64-neon.h"
+ #include <math.h>
+ #include <stdlib.h>
+--- a/src/common/dpdf_dprnn.c
++++ b/src/common/dpdf_dprnn.c
+@@ -4,4 +4,8 @@
+ #include <stdlib.h>
+ #include <stdint.h>
++#ifdef __linux__
++#include <asm/hwcap.h>
++#include <sys/auxv.h>
++#endif
+ #include <string.h>
+ 
+@@ -23,20 +27,14 @@
+ static void norm_residual(float *,const float *,const float *,const float *,const float *,float,int);
+ 
++/* The generated graphs use this private entry point to select the vector
++ * implementation. Keep it at baseline AArch64 so older Linux CPUs can fall back. */
+ int dpdf_has_avx2(void) {
+-#ifdef DPDF_X86_DISPATCH
+-    /* GCC/Clang builtins include OS XSAVE support in AVX feature detection. */
+-    __builtin_cpu_init();
+-    return !!(__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma"));
+-#else
+-    return 0;
+-#endif
+-}
+-int dpdf_has_fp16(void) {
+-#ifdef DPDF_X86_DISPATCH
+-    return dpdf_has_avx2() && __builtin_cpu_supports("f16c");
+-#else
+-    return 0;
+-#endif
+-}
++#ifdef __linux__
++    return (getauxval(AT_HWCAP) & HWCAP_ASIMDDP) != 0;
++#else
++    return 1; /* All Apple silicon Macs implement FEAT_DotProd. */
++#endif
++}
++int dpdf_has_fp16(void) { return 0; }
+ 
+ dpdf_block *dpdf_create(int f, const float *w, size_t count, float e0, float e1, int tier) {
+@@ -73,5 +71,5 @@
+ 
+ dpdf_block *dpdf_create_fp16(int f,const float *w,size_t count,float e0,float e1) {
+-#ifdef DPDF_X86_DISPATCH
++#if defined(DPDF_X86_DISPATCH) && !defined(__aarch64__)
+     if (!dpdf_has_fp16()) return NULL;
+     dpdf_block *b=dpdf_create(f,w,count,e0,e1,DPDF_AVX2);
+@@ -138,5 +136,4 @@
+         for (int i=0;i<8;++i) if (offset==matrix_offset[i]) { dpdf_qaffine(b->q[i],x,bias,y,m); return; }
+     }
+-    if (b->w16) { dpdf_affine_fp16(x,b->w16+offset,bias,y,m,k,n); return; }
+ #endif
+     b->affine(x,b->w+offset,bias,y,m,k,n);
+--- a/src/common/extended_ops.c
++++ b/src/common/extended_ops.c
+@@ -1,2 +1,3 @@
++/* Modified by obs-dpdfnet for the W7A8-only ARM64 backend. */
+ #include "extended_ops.h"
+ #include <stdlib.h>
+@@ -40,9 +41,5 @@
+ #ifdef DPDF_X86_DISPATCH
+     if (dpdf_has_avx2()) d->affine=dpdf_affine_avx2;
+-    if (precision==16) {
+-        d->half=malloc((size_t)d->kp*d->np*sizeof(uint16_t));
+-        if (!d->half) { dpdf_dense_destroy(d); return NULL; }
+-        dpdf_pack_fp16(d->w,d->half,(size_t)d->kp*d->np);
+-    } else if (precision==8) {
++    if (precision==8) {
+         d->q=dpdf_qcreate(d->w,d->kp,d->np);
+         if (!d->q) { dpdf_dense_destroy(d); return NULL; }
+@@ -71,6 +68,5 @@
+         float *output=d->np==d->n ? y+start*d->n : d->y;
+ #ifdef DPDF_X86_DISPATCH
+-        if (d->precision==16) dpdf_affine_fp16(input,d->half,d->bias,output,m,d->kp,d->np);
+-        else if (d->precision==8) dpdf_qaffine(d->q,input,d->bias,output,m);
++        if (d->precision==8) dpdf_qaffine(d->q,input,d->bias,output,m);
+         else
+ #endif
+--- a/src/common/int8_kernels.inc
++++ b/src/common/int8_kernels.inc
+@@ -3,11 +3,6 @@
+  * Quantization is unchanged: u8 activations <=254 and signed weights <=63.
+  * Pair products fit i16, and K<=512 bounds the complete sum within i32. */
+-#ifdef DPDF_INT8_VNNI
+-#define DPDF_DOT4(sum,a,w) _mm256_dpbusd_avx_epi32(sum,a,w)
+-#include "int8_vnni_aliases.h"
+-#else
+-#define DPDF_DOT4(sum,a,w) _mm256_add_epi32(sum,_mm256_madd_epi16( \
+-    _mm256_maddubs_epi16(a,w),_mm256_set1_epi16(1)))
+-#endif
++/* Modified by obs-dpdfnet for signed NEON dot products. */
++#define DPDF_DOT4(sum,a,w) dpdf_sdot8(sum,a,w)
+ 
+ #if defined(DPDF_QPAIR_FUSED64) || (defined(DPDF_QBATCH_FUSED64_AVX2) && !defined(DPDF_INT8_VNNI))
+@@ -56,4 +51,5 @@
+         _mm_storel_epi64((__m128i *)(out+j),p);
+     }
++    dpdf_center_activation(out,k,zp);
+ }
+ 
+@@ -101,4 +97,5 @@
+         _mm_storel_epi64((__m128i *)(out+j),p);
+     }
++    dpdf_center_activation(out,k,zp);
+ }
+ 
+@@ -160,4 +157,5 @@
+         _mm_storel_epi64((__m128i *)(out+j),p);
+     }
++    dpdf_center_activation(out,k,zps+row);
+     }
+ }
+@@ -603,5 +601,12 @@
+    {__m256i qi=_mm256_castps_si256(t7);__m128i p=_mm_packs_epi32(_mm256_castsi256_si128(qi),_mm256_extracti128_si256(qi,1));p=_mm_packus_epi16(p,p);p=_mm_min_epu8(p,_mm_set1_epi8((char)254));_mm_storel_epi64((__m128i *)(activation+7*64+c),p);}
+   }
++  for(int r=0;r<8;++r) dpdf_center_activation(activation+r*64,64,points+r);
+   for(int r=0;r<8;r+=4) for(int c=0;c<64;c+=16) {
++#ifdef __aarch64__
++   __m256i sums[8];
++   qdot4pair(activation+r*64,q->packed+c*64,q->packed+(c+8)*64,64,sums);
++   __m256i s0=sums[0],s1=sums[1],s2=sums[2],s3=sums[3];
++   __m256i t0=sums[4],t1=sums[5],t2=sums[6],t3=sums[7];
++#else
+    __m256i s0=_mm256_setzero_si256(),s1=s0,s2=s0,s3=s0,t0=s0,t1=s0,t2=s0,t3=s0;
+    for(int j=0;j<64;j+=4) {
+@@ -667,4 +672,5 @@
+ #endif
+    }
++#endif
+    {
+     __m256i weight_sum=_mm256_loadu_si256((const __m256i *)(q->sum+c+0));
+--- a/src/models/dpdfnet2_48khz_hr/generated_model.c
++++ b/src/models/dpdfnet2_48khz_hr/generated_model.c
+@@ -327,5 +327,4 @@
+ return bytes;
+ }
+-__attribute__((target("avx2,fma")))
+ int dpdf_model_process(dpdf_model *m,const float *spec,const float *state_in,float *spec_out,float *state_out) {
+     if (!m || !spec || !state_in || !spec_out || !state_out) return -1;
+--- a/src/models/dpdfnet8_48khz_hr/generated_model.c
++++ b/src/models/dpdfnet8_48khz_hr/generated_model.c
+@@ -342,5 +342,4 @@
+  * Write its new state directly; final packing handles the other chunks only
+  * after all old-state reads. This retains supported in-place state updates. */
+-__attribute__((target("avx2,fma")))
+ int dpdf_model_process(dpdf_model *m,const float *spec,const float *state_in,float *spec_out,float *state_out) {
+     if (!m || !spec || !state_in || !spec_out || !state_out) return -1;

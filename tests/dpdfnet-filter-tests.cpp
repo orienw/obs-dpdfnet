@@ -47,6 +47,29 @@ namespace filter_test_instrumentation {
 thread_local bool callback_scope = false;
 std::atomic<uint64_t> callback_allocations{0};
 
+#ifdef DPDFNET_WRAP_C_ALLOCATIONS
+extern "C" {
+void *__real_malloc(size_t);
+void *__real_calloc(size_t, size_t);
+void *__real_realloc(void *, size_t);
+void *__wrap_malloc(size_t size) {
+  if (callback_scope)
+    ++callback_allocations;
+  return __real_malloc(size);
+}
+void *__wrap_calloc(size_t count, size_t size) {
+  if (callback_scope)
+    ++callback_allocations;
+  return __real_calloc(count, size);
+}
+void *__wrap_realloc(void *ptr, size_t size) {
+  if (callback_scope)
+    ++callback_allocations;
+  return __real_realloc(ptr, size);
+}
+}
+#endif
+
 #if DPDFNET_COUNT_ALLOCATIONS
 void record_allocation() {
   if (callback_scope)
@@ -55,7 +78,11 @@ void record_allocation() {
 
 void *allocate(size_t size) {
   record_allocation();
+#ifdef DPDFNET_WRAP_C_ALLOCATIONS
+  if (void *memory = __real_malloc(size ? size : 1))
+#else
   if (void *memory = std::malloc(size ? size : 1))
+#endif
     return memory;
   throw std::bad_alloc();
 }
@@ -174,6 +201,7 @@ OBS_MODULE_USE_DEFAULT_LOCALE("obs-dpdfnet", "en-US")
 extern struct obs_source_info dpdfnet_filter_info;
 extern std::atomic<uint64_t> dpdfnet_test_extra_processing_ns;
 extern std::atomic<uint64_t> dpdfnet_test_retry_delay_divisor;
+extern std::atomic<bool> dpdfnet_test_fail_next_resampler;
 
 namespace {
 constexpr const char *TEST_SOURCE_ID = "dpdfnet_filter_test_source";
@@ -597,7 +625,7 @@ void verify_properties_layout(obs_properties_t *properties,
   obs_properties_t *processing = obs_property_group_content(processing_group);
   obs_properties_t *diagnostics = obs_property_group_content(diagnostics_group);
   for (const char *name :
-       {"model_selection", "model_path", "input_channel",
+       {"model_selection", "model_path", "fast_mode", "input_channel",
         "attenuation_limit_db", "wet_mix", "output_gain_db", "bypass"}) {
     require(obs_properties_get(processing, name) != nullptr,
             "processing group is missing a control");
@@ -612,7 +640,7 @@ void verify_properties_layout(obs_properties_t *properties,
           "diagnostics details visibility does not follow Show details");
 
   for (const char *name :
-       {"model_selection", "model_path", "input_channel",
+       {"model_selection", "model_path", "fast_mode", "input_channel",
         "attenuation_limit_db", "wet_mix", "output_gain_db", "bypass",
         "show_details", "refresh_status", "reset_state"}) {
     obs_property_t *property = obs_properties_get(properties, name);
@@ -626,6 +654,65 @@ void verify_properties_layout(obs_properties_t *properties,
               !obs_data_has_user_value(settings, "diagnostics_group") &&
               !obs_data_has_user_value(settings, "status_summary"),
           "UI-only layout properties leaked into saved settings");
+}
+
+void test_backend_switch(const std::filesystem::path &quality_model) {
+  ObsData settings;
+  dpdfnet_filter_info.get_defaults(settings);
+  ObsSource source(
+      obs_source_create_private(TEST_SOURCE_ID, "backend owner", settings));
+  DirectFilter filter(settings, source);
+  const bool available = dpdfnet_ceva_available();
+  const auto check = [&](const char *backend, bool custom = false) {
+    ObsProperties props(dpdfnet_filter_info.get_properties(filter.get()));
+    std::string summary =
+        obs_property_description(obs_properties_get(props, "status_summary"));
+    require(summary.rfind("Active\n", 0) == 0 &&
+                summary.find(backend) != std::string::npos,
+            "wrong active backend: " + summary);
+    require(obs_property_enabled(obs_properties_get(props, "fast_mode")) ==
+                (available && !custom),
+            "fast mode availability does not follow the CPU and model");
+  };
+  require(obs_data_get_bool(settings, "fast_mode"),
+          "fast inference is not enabled by default");
+  check(available ? "Ceva W7A8" : "ONNX Runtime FP32");
+  PacketStorage storage;
+  for (const char *selection : {DPDFNET_MODEL_LOW_CPU, DPDFNET_MODEL_QUALITY}) {
+    obs_data_set_string(settings, "model_selection", selection);
+    dpdfnet_filter_info.update(filter.get(), settings);
+    check(available ? "Ceva W7A8" : "ONNX Runtime FP32");
+    const auto before =
+        filter_test_instrumentation::callback_allocations.load();
+    size_t processed = 0;
+    for (int i = 0; i < 60; ++i) {
+      if (i == 20) {
+        obs_data_set_double(settings, "wet_mix", 50.0);
+        dpdfnet_filter_info.update(filter.get(), settings);
+      }
+      auto packet =
+          storage.direct_packet(1'000'000'000 + i * PACKET_DURATION_NS);
+      CallbackScope scope;
+      auto *out = dpdfnet_filter_info.filter_audio(filter.get(), &packet);
+      if (out && out != &packet)
+        ++processed;
+    }
+    require(processed >= 54,
+            "backend switch produced too little processed audio");
+    require(filter_test_instrumentation::callback_allocations.load() == before,
+            "bundled backend allocated on the audio callback");
+  }
+  // Same path, explicitly selected as custom. It must load the ONNX file.
+  obs_data_set_string(settings, "model_selection", DPDFNET_MODEL_CUSTOM);
+  obs_data_set_string(settings, "model_path", quality_model.u8string().c_str());
+  dpdfnet_filter_info.update(filter.get(), settings);
+  check("ONNX Runtime FP32", true);
+  obs_data_set_string(settings, "model_selection", DPDFNET_MODEL_QUALITY);
+  dpdfnet_filter_info.update(filter.get(), settings);
+  check(available ? "Ceva W7A8" : "ONNX Runtime FP32");
+  obs_data_set_bool(settings, "fast_mode", false);
+  dpdfnet_filter_info.update(filter.get(), settings);
+  check("ONNX Runtime FP32");
 }
 
 void test_empty_custom_model_error() {
@@ -1301,6 +1388,54 @@ void test_overload_retry_chain(const std::filesystem::path &fixtures,
           "a pause after Reset did not refresh the properties window");
 }
 
+void test_failed_resampled_channel_switch(
+    const std::filesystem::path &fixtures) {
+  constexpr uint32_t rate = 44100;
+  reset_audio(SPEAKERS_STEREO, rate);
+  struct RestoreAudio {
+    ~RestoreAudio() { reset_audio(SPEAKERS_STEREO); }
+  } restore_audio;
+  ObsData settings;
+  configure_custom_model(settings, (fixtures / "valid_identity.onnx").string());
+  ObsSource source(
+      obs_source_create_private(TEST_SOURCE_ID, "switch owner", settings));
+  DirectFilter filter(settings, source);
+  PacketStorage storage;
+  storage.left.fill(0.4f);
+  storage.right.fill(0.0f);
+  uint64_t timestamp = 1'000'000'000;
+  const auto peak = [&] {
+    float maximum = 0.0f;
+    size_t processed = 0;
+    for (int n = 0; n < 24; ++n) {
+      auto input = storage.direct_packet(timestamp);
+      timestamp += uint64_t{PACKET_FRAMES} * 1'000'000'000 / rate;
+      auto *output = dpdfnet_filter_info.filter_audio(filter.get(), &input);
+      if (!output)
+        continue;
+      require(output != &input,
+              "channel switch unexpectedly passed audio through");
+      const auto *samples = reinterpret_cast<const float *>(output->data[0]);
+      for (uint32_t i = 0; i < output->frames; ++i)
+        maximum = std::max(maximum, std::abs(samples[i]));
+      processed += output->frames;
+    }
+    require(processed >= 10 * PACKET_FRAMES, "too little resampled audio");
+    return maximum;
+  };
+  require(peak() > 0.39f, "active channel did not reach the filter output");
+  obs_data_set_int(settings, "input_channel", 1);
+  obs_data_set_string(
+      settings, "model_path",
+      (fixtures / "valid_delayed_identity.onnx").string().c_str());
+  dpdfnet_test_fail_next_resampler = true;
+  dpdfnet_filter_info.update(filter.get(), settings);
+  require(!dpdfnet_test_fail_next_resampler,
+          "model switch did not try new resamplers");
+  require(peak() == 0.0f,
+          "failed model switch leaked audio from the old channel");
+}
+
 // Timestamp jumps on the resampled path rebuild the resamplers each time,
 // but the status stays the same, so an open properties window must not be
 // rebuilt under the user for each one.
@@ -1487,9 +1622,9 @@ void test_obs_lifecycle(const std::string &model_path) {
 } // namespace
 
 int main(int argc, char **argv) {
-  if (argc != 3) {
+  if (argc != 3 && argc != 4) {
     std::cerr << "usage: dpdfnet-filter-tests <model.onnx> "
-                 "<fixture-directory>\n";
+                 "<fixture-directory> [plugin-library]\n";
     return 2;
   }
 
@@ -1531,6 +1666,17 @@ int main(int argc, char **argv) {
     obs_register_source(&barrier_filter_info);
     obs_register_source(&dpdfnet_filter_info);
 
+    // Give the instrumented filter the same bundled-file lookup as the plugin.
+    if (argc == 4) {
+      obs_module_t *module = nullptr;
+      require(obs_open_module(
+                  &module, argv[3],
+                  model.parent_path().parent_path().u8string().c_str()) ==
+                  MODULE_SUCCESS,
+              "could not open module for bundled model lookup");
+      obs_module_set_pointer(module);
+      test_backend_switch(model);
+    }
     test_empty_custom_model_error();
     test_direct_callbacks(model.string(), log_probe);
     test_obs_lifecycle(model.string());
@@ -1540,6 +1686,7 @@ int main(int argc, char **argv) {
     test_model_delay_readout(argv[2]);
     test_output_keeps_capture_timestamps(argv[2]);
     test_overload_retry_chain(argv[2], logs);
+    test_failed_resampled_channel_switch(argv[2]);
     test_jumps_do_not_rebuild_properties(argv[2], logs);
 
     obs_shutdown();

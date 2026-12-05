@@ -1,0 +1,159 @@
+--- a/src/private/dpdf_dprnn.h
++++ b/src/private/dpdf_dprnn.h
+@@ -1,2 +1,3 @@
++/* Modified by obs-dpdfnet to keep DPRNN scratch in the model context. */
+ #ifndef DPDF_DPRNN_H
+ #define DPDF_DPRNN_H
+@@ -40,5 +41,8 @@
+  * x and flag 2 requests y. The public channel-major dpdf_process ABI is kept. */
+ enum { DPDF_INPUT_FREQ_MAJOR = 1, DPDF_OUTPUT_FREQ_MAJOR = 2 };
+-DPDF_API int dpdf_process_layout(const dpdf_block *block, const float *x,
++typedef struct {
++    float x[48*64], bi[48*128], mid[48*64], a[48*192], hproj[48*192], p[48*64];
++} dpdf_scratch;
++DPDF_API int dpdf_process_layout(dpdf_scratch *scratch, const dpdf_block *block, const float *x,
+                                  const float *state_in, float *y, float *state_out,
+                                  unsigned layout_flags);
+--- a/src/common/dpdf_dprnn.c
++++ b/src/common/dpdf_dprnn.c
+@@ -1,2 +1,3 @@
++/* Modified by obs-dpdfnet to keep DPRNN scratch in the model context. */
+ #include "internal.h"
+ #include <math.h>
+@@ -176,9 +177,10 @@
+ }
+ 
+-int dpdf_process_layout(const dpdf_block *b, const float *input, const float *state,
++int dpdf_process_layout(dpdf_scratch *scratch, const dpdf_block *b, const float *input, const float *state,
+                         float *output, float *state_out, unsigned layout_flags) {
+     if (!b || !input || !state || !output || !state_out || layout_flags > 3) return -1;
+     const int f = b->freq;
+-    float x[48*64], bi[48*128], mid[48*64], a[48*192], hproj[48*192], p[48*64];
++    float *x=scratch->x, *bi=scratch->bi, *mid=scratch->mid;
++    float *a=scratch->a, *hproj=scratch->hproj, *p=scratch->p;
+     float h[64], step[192];
+     const float *bias=b->params,*fib=b->params+768,*nis=fib+64,*nib=nis+64;
+@@ -251,5 +253,6 @@
+ int dpdf_process(const dpdf_block *b, const float *input, const float *state,
+                  float *output, float *state_out) {
+-    return dpdf_process_layout(b,input,state,output,state_out,0);
++    dpdf_scratch scratch;
++    return dpdf_process_layout(&scratch,b,input,state,output,state_out,0);
+ }
+ 
+--- a/src/models/dpdfnet2_48khz_hr/generated_model.c
++++ b/src/models/dpdfnet2_48khz_hr/generated_model.c
+@@ -1,2 +1,3 @@
++/* Modified by obs-dpdfnet to keep DPRNN scratch in the model context. */
+ /* Fixed graph for dpdfnet2_48khz_hr. Paired with the checksummed bundled weights. */
+ #include "full_model.h"
+@@ -7,4 +8,5 @@
+ #include <string.h>
+ struct dpdf_model {
++    dpdf_scratch scratch;
+     float *weights, *arena;
+     void *weight_allocation;
+@@ -442,8 +444,8 @@
+ /* 57: Slice /model/enc/dprnn_erb/blocks.0/inter_gru/Slice */
+ /* 58: DpdfDprnn /model/enc/dprnn_erb/blocks.0/Native */
+-if (dpdf_process_layout(m->blocks[0],(m->arena+74352),(state_in+2020),(m->arena+76912),(m->arena+15136),2)) return -1;
++if (dpdf_process_layout(&m->scratch,m->blocks[0],(m->arena+74352),(state_in+2020),(m->arena+76912),(m->arena+15136),2)) return -1;
+ /* 59: Slice /model/enc/dprnn_erb/blocks.1/inter_gru/Slice */
+ /* 60: DpdfDprnn /model/enc/dprnn_erb/blocks.1/Native */
+-if (dpdf_process_layout(m->blocks[1],(m->arena+76912),(state_in+4580),(m->arena+17696),(m->arena+20256),1)) return -1;
++if (dpdf_process_layout(&m->scratch,m->blocks[1],(m->arena+76912),(state_in+4580),(m->arena+17696),(m->arena+20256),1)) return -1;
+ /* 61: Transpose /model/enc/df_conv0_buffer/Transpose */
+ for (int t2=0;t2<2;++t2) for (int t3=0;t3<96;++t3) (m->arena+976)[t2*96+t3*1]=(m->arena+1568)[t2*1+t3*2];
+@@ -487,8 +489,8 @@
+ /* 79: Slice /model/enc/dprnn_df/blocks.0/inter_gru/Slice */
+ /* 80: DpdfDprnn /model/enc/dprnn_df/blocks.0/Native */
+-if (dpdf_process_layout(m->blocks[2],(m->arena+25888),(state_in+7716),(m->arena+22816),(m->arena+35104),2)) return -1;
++if (dpdf_process_layout(&m->scratch,m->blocks[2],(m->arena+25888),(state_in+7716),(m->arena+22816),(m->arena+35104),2)) return -1;
+ /* 81: Slice /model/enc/dprnn_df/blocks.1/inter_gru/Slice */
+ /* 82: DpdfDprnn /model/enc/dprnn_df/blocks.1/Native */
+-if (dpdf_process_layout(m->blocks[3],(m->arena+22816),(state_in+10788),(m->arena+25888),(m->arena+76912),1)) return -1;
++if (dpdf_process_layout(&m->scratch,m->blocks[3],(m->arena+22816),(state_in+10788),(m->arena+25888),(m->arena+76912),1)) return -1;
+ /* 83: Transpose /model/enc/Transpose */
+ for (int t2=0;t2<48;++t2) for (int t3=0;t3<64;++t3) (m->arena+22816)[t2*64+t3*1]=(m->arena+25888)[t2*1+t3*48];
+--- a/src/models/dpdfnet8_48khz_hr/generated_model.c
++++ b/src/models/dpdfnet8_48khz_hr/generated_model.c
+@@ -1,2 +1,3 @@
++/* Modified by obs-dpdfnet to keep DPRNN scratch in the model context. */
+ /* Fixed graph for dpdfnet8_48khz_hr. Paired with the checksummed bundled weights. */
+ #include "full_model.h"
+@@ -7,4 +8,5 @@
+ #include <string.h>
+ struct dpdf_model {
++    dpdf_scratch scratch;
+     float *weights, *arena;
+     void *weight_allocation;
+@@ -457,26 +459,26 @@
+ /* 57: Slice /model/enc/dprnn_erb/blocks.0/inter_gru/Slice */
+ /* 58: DpdfDprnn /model/enc/dprnn_erb/blocks.0/Native */
+-if (dpdf_process_layout(m->blocks[0],(m->arena+74352),(state_in+2020),(m->arena+76912),(state_out+2020),2)) return -1;
++if (dpdf_process_layout(&m->scratch,m->blocks[0],(m->arena+74352),(state_in+2020),(m->arena+76912),(state_out+2020),2)) return -1;
+ /* 59: Slice /model/enc/dprnn_erb/blocks.1/inter_gru/Slice */
+ /* 60: DpdfDprnn /model/enc/dprnn_erb/blocks.1/Native */
+-if (dpdf_process_layout(m->blocks[1],(m->arena+76912),(state_in+4580),(m->arena+17696),(state_out+4580),3)) return -1;
++if (dpdf_process_layout(&m->scratch,m->blocks[1],(m->arena+76912),(state_in+4580),(m->arena+17696),(state_out+4580),3)) return -1;
+ /* 61: Slice /model/enc/dprnn_erb/blocks.2/inter_gru/Slice */
+ /* 62: DpdfDprnn /model/enc/dprnn_erb/blocks.2/Native */
+-if (dpdf_process_layout(m->blocks[2],(m->arena+17696),(state_in+7140),(m->arena+76912),(state_out+7140),3)) return -1;
++if (dpdf_process_layout(&m->scratch,m->blocks[2],(m->arena+17696),(state_in+7140),(m->arena+76912),(state_out+7140),3)) return -1;
+ /* 63: Slice /model/enc/dprnn_erb/blocks.3/inter_gru/Slice */
+ /* 64: DpdfDprnn /model/enc/dprnn_erb/blocks.3/Native */
+-if (dpdf_process_layout(m->blocks[3],(m->arena+76912),(state_in+9700),(m->arena+17696),(state_out+9700),3)) return -1;
++if (dpdf_process_layout(&m->scratch,m->blocks[3],(m->arena+76912),(state_in+9700),(m->arena+17696),(state_out+9700),3)) return -1;
+ /* 65: Slice /model/enc/dprnn_erb/blocks.4/inter_gru/Slice */
+ /* 66: DpdfDprnn /model/enc/dprnn_erb/blocks.4/Native */
+-if (dpdf_process_layout(m->blocks[4],(m->arena+17696),(state_in+12260),(m->arena+76912),(state_out+12260),3)) return -1;
++if (dpdf_process_layout(&m->scratch,m->blocks[4],(m->arena+17696),(state_in+12260),(m->arena+76912),(state_out+12260),3)) return -1;
+ /* 67: Slice /model/enc/dprnn_erb/blocks.5/inter_gru/Slice */
+ /* 68: DpdfDprnn /model/enc/dprnn_erb/blocks.5/Native */
+-if (dpdf_process_layout(m->blocks[5],(m->arena+76912),(state_in+14820),(m->arena+17696),(state_out+14820),3)) return -1;
++if (dpdf_process_layout(&m->scratch,m->blocks[5],(m->arena+76912),(state_in+14820),(m->arena+17696),(state_out+14820),3)) return -1;
+ /* 69: Slice /model/enc/dprnn_erb/blocks.6/inter_gru/Slice */
+ /* 70: DpdfDprnn /model/enc/dprnn_erb/blocks.6/Native */
+-if (dpdf_process_layout(m->blocks[6],(m->arena+17696),(state_in+17380),(m->arena+76912),(state_out+17380),3)) return -1;
++if (dpdf_process_layout(&m->scratch,m->blocks[6],(m->arena+17696),(state_in+17380),(m->arena+76912),(state_out+17380),3)) return -1;
+ /* 71: Slice /model/enc/dprnn_erb/blocks.7/inter_gru/Slice */
+ /* 72: DpdfDprnn /model/enc/dprnn_erb/blocks.7/Native */
+-if (dpdf_process_layout(m->blocks[7],(m->arena+76912),(state_in+19940),(m->arena+17696),(state_out+19940),1)) return -1;
++if (dpdf_process_layout(&m->scratch,m->blocks[7],(m->arena+76912),(state_in+19940),(m->arena+17696),(state_out+19940),1)) return -1;
+ /* 73: Transpose /model/enc/df_conv0_buffer/Transpose */
+ for (int t2=0;t2<2;++t2) for (int t3=0;t3<96;++t3) (m->arena+38176)[t2*96+t3*1]=(m->arena+1568)[t2*1+t3*2];
+@@ -520,26 +522,26 @@
+ /* 91: Slice /model/enc/dprnn_df/blocks.0/inter_gru/Slice */
+ /* 92: DpdfDprnn /model/enc/dprnn_df/blocks.0/Native */
+-if (dpdf_process_layout(m->blocks[8],(m->arena+76912),(state_in+23076),(m->arena+79984),(state_out+23076),2)) return -1;
++if (dpdf_process_layout(&m->scratch,m->blocks[8],(m->arena+76912),(state_in+23076),(m->arena+79984),(state_out+23076),2)) return -1;
+ /* 93: Slice /model/enc/dprnn_df/blocks.1/inter_gru/Slice */
+ /* 94: DpdfDprnn /model/enc/dprnn_df/blocks.1/Native */
+-if (dpdf_process_layout(m->blocks[9],(m->arena+79984),(state_in+26148),(m->arena+76912),(state_out+26148),3)) return -1;
++if (dpdf_process_layout(&m->scratch,m->blocks[9],(m->arena+79984),(state_in+26148),(m->arena+76912),(state_out+26148),3)) return -1;
+ /* 95: Slice /model/enc/dprnn_df/blocks.2/inter_gru/Slice */
+ /* 96: DpdfDprnn /model/enc/dprnn_df/blocks.2/Native */
+-if (dpdf_process_layout(m->blocks[10],(m->arena+76912),(state_in+29220),(m->arena+79984),(state_out+29220),3)) return -1;
++if (dpdf_process_layout(&m->scratch,m->blocks[10],(m->arena+76912),(state_in+29220),(m->arena+79984),(state_out+29220),3)) return -1;
+ /* 97: Slice /model/enc/dprnn_df/blocks.3/inter_gru/Slice */
+ /* 98: DpdfDprnn /model/enc/dprnn_df/blocks.3/Native */
+-if (dpdf_process_layout(m->blocks[11],(m->arena+79984),(state_in+32292),(m->arena+76912),(state_out+32292),3)) return -1;
++if (dpdf_process_layout(&m->scratch,m->blocks[11],(m->arena+79984),(state_in+32292),(m->arena+76912),(state_out+32292),3)) return -1;
+ /* 99: Slice /model/enc/dprnn_df/blocks.4/inter_gru/Slice */
+ /* 100: DpdfDprnn /model/enc/dprnn_df/blocks.4/Native */
+-if (dpdf_process_layout(m->blocks[12],(m->arena+76912),(state_in+35364),(m->arena+79984),(state_out+35364),3)) return -1;
++if (dpdf_process_layout(&m->scratch,m->blocks[12],(m->arena+76912),(state_in+35364),(m->arena+79984),(state_out+35364),3)) return -1;
+ /* 101: Slice /model/enc/dprnn_df/blocks.5/inter_gru/Slice */
+ /* 102: DpdfDprnn /model/enc/dprnn_df/blocks.5/Native */
+-if (dpdf_process_layout(m->blocks[13],(m->arena+79984),(state_in+38436),(m->arena+76912),(state_out+38436),3)) return -1;
++if (dpdf_process_layout(&m->scratch,m->blocks[13],(m->arena+79984),(state_in+38436),(m->arena+76912),(state_out+38436),3)) return -1;
+ /* 103: Slice /model/enc/dprnn_df/blocks.6/inter_gru/Slice */
+ /* 104: DpdfDprnn /model/enc/dprnn_df/blocks.6/Native */
+-if (dpdf_process_layout(m->blocks[14],(m->arena+76912),(state_in+41508),(m->arena+79984),(state_out+41508),3)) return -1;
++if (dpdf_process_layout(&m->scratch,m->blocks[14],(m->arena+76912),(state_in+41508),(m->arena+79984),(state_out+41508),3)) return -1;
+ /* 105: Slice /model/enc/dprnn_df/blocks.7/inter_gru/Slice */
+ /* 106: DpdfDprnn /model/enc/dprnn_df/blocks.7/Native */
+-if (dpdf_process_layout(m->blocks[15],(m->arena+79984),(state_in+44580),(m->arena+76912),(state_out+44580),1)) return -1;
++if (dpdf_process_layout(&m->scratch,m->blocks[15],(m->arena+79984),(state_in+44580),(m->arena+76912),(state_out+44580),1)) return -1;
+ /* 107: Transpose /model/enc/Transpose */
+ for (int t2=0;t2<48;++t2) for (int t3=0;t3<64;++t3) (m->arena+79984)[t2*64+t3*1]=(m->arena+76912)[t2*1+t3*48];

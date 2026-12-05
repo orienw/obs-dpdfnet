@@ -45,7 +45,7 @@ struct DpdfnetRealtimeStorage {
 };
 
 struct DpdfnetModelBundle {
-  std::unique_ptr<DpdfnetModel> model;
+  std::unique_ptr<DpdfnetInference> model;
   std::unique_ptr<StreamingStft> stft;
   DpdfnetRealtimeStorage realtime;
 };
@@ -54,7 +54,9 @@ float dpdfnet_db_to_amp(double db);
 DpdfnetRealtimeCapacity plan_dpdfnet_realtime_capacity(int model_sample_rate,
                                                        int n_fft,
                                                        int delay_samples = 0);
-DpdfnetModelBundle prepare_dpdfnet_model(const std::string &path);
+DpdfnetModelBundle
+prepare_dpdfnet_model(const std::string &path,
+                      DpdfnetBackend backend = DpdfnetBackend::Onnx);
 void prefill_dpdfnet_model_bundle(DpdfnetModelBundle &bundle, size_t channels,
                                   size_t frames);
 
@@ -184,7 +186,7 @@ struct DpdfnetProcessorState {
 // the model alive for the duration of the call.
 DpdfnetProcessorSnapshot
 make_dpdfnet_snapshot(const DpdfnetProcessorState &state,
-                      const DpdfnetModel *model);
+                      const DpdfnetInference *model);
 
 class DpdfnetProcessor {
 public:
@@ -205,7 +207,7 @@ public:
   DpdfnetProcessorState state() const;
   DpdfnetProcessorSnapshot snapshot() const;
 
-  const DpdfnetModel *model() const { return model_.get(); }
+  const DpdfnetInference *model() const { return model_.get(); }
   bool resampler_matches(uint32_t native_rate, int model_rate) const;
 
 private:
@@ -238,7 +240,7 @@ private:
   DpdfnetProcessResult failure_result(const char *message);
   DpdfnetProcessResult capacity_failure_result(uint32_t frames, bool oversized);
 
-  std::unique_ptr<DpdfnetModel> model_;
+  std::unique_ptr<DpdfnetInference> model_;
   std::unique_ptr<StreamingStft> stft_;
   DpdfnetResamplers resamplers_;
 
@@ -290,4 +292,8 @@ private:
   float attenuation_alpha_ = 0.0630957f;
   float dry_gain_ = 0.0f;
   float wet_gain_ = 1.0f;
+  // Current gain = target + remaining frames * step back from the target.
+  float dry_step_ = 0.0f;
+  float wet_step_ = 0.0f;
+  uint32_t mix_ramp_remaining_ = 0;
 };

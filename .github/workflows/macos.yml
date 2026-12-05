@@ -106,6 +106,7 @@ jobs:
             -DSIMDE_INCLUDE_DIR="$SIMDE_INCLUDE_DIR" \
             -DONNXRUNTIME_ROOT="$ONNXRUNTIME_ROOT" \
             -DDPDFNET_WARNINGS_AS_ERRORS=ON \
+            -DDPDFNET_ENABLE_CEVA=ON \
             -DDPDFNET_BUILD_TESTS=ON \
             -DDPDFNET_BUILD_MODEL_SMOKE=ON \
             -DDPDFNET_BUILD_STREAM_DUMP=ON \
@@ -157,12 +158,8 @@ jobs:
           echo "$rpaths"
           test "$rpaths" = '@loader_path/../Frameworks'
           # Only OBS entry points may be exported.
-          exports="$(nm -gU "$plugin")"
-          echo "$exports"
-          if grep -v ' _obs_module_' <<< "$exports"; then
-            echo "the plugin exports symbols other than OBS entry points"
-            exit 1
-          fi
+          nm -gUj "$plugin" | LC_ALL=C sort > exported-symbols.txt
+          grep '^_' src/exports-macos.txt | diff - exported-symbols.txt
           # Apple silicon loads only code with a valid signature.
           codesign --verify --deep --strict install/obs-dpdfnet.plugin
           for binary in "$plugin" "$runtime"; do
@@ -176,8 +173,9 @@ jobs:
 
       - name: Benchmark
         run: |
-          for model in dpdfnet8_48khz_hr dpdfnet2_48khz_hr; do
-            build/dpdfnet-processor-benchmark "models/$model.onnx" 48000
+          for size in 2 8; do
+            build/dpdfnet-processor-benchmark "models/dpdfnet${size}_48khz_hr.onnx" 48000
+            build/dpdfnet-processor-benchmark "--ceva$size" 48000
           done
 
       - name: Compare release models with the pinned Ceva exports
@@ -193,6 +191,7 @@ jobs:
           unzip -q build/obs-dpdfnet-*-macos-arm64.zip -d unpacked
           grep -F "Built against OBS Studio $OBS_MINIMUM_VERSION and ONNX Runtime $ONNXRUNTIME_VERSION." \
             unpacked/INSTALL.txt
+          grep -F 'The combined plugin is distributed under GPLv3.' unpacked/INSTALL.txt
           bundle=unpacked/obs-dpdfnet.plugin
           codesign --verify --deep --strict "$bundle"
           build/dpdfnet-module-test "$bundle/Contents/MacOS/obs-dpdfnet" \
