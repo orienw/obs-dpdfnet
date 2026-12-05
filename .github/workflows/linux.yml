@@ -197,9 +197,9 @@ jobs:
             -DDPDFNET_BUILD_TESTS=ON
           cmake --build build --target obs-dpdfnet-tests dpdfnet-reference-check
 
-      - name: Test the ARM64 processor and CPU feature check
+      - name: Test the ARM64 processor, native speech output, and CPU feature check
         run: |
-          ctest --test-dir build -R '^processor$' --output-on-failure
+          ctest --test-dir build -R '^(processor|ceva-speech-reference)$' --output-on-failure
           status=0
           qemu-aarch64 -cpu cortex-a53 build/dpdfnet-reference-check \
             models tests/fixtures/speech-reference --ceva || status=$?

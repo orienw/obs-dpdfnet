@@ -26,8 +26,8 @@ foreach ($VersionValue in @($ObsVersion, $OnnxRuntimeVersion)) {
         throw "Dependency version '$VersionValue' contains unsupported characters."
     }
 }
-if ($PluginVersion -notmatch '^\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?$') {
-    throw "Plugin version '$PluginVersion' must use semantic version form, such as 1.0.0."
+if ($PluginVersion -cnotmatch $DpdfnetPluginVersionPattern) {
+    throw "Invalid plugin version '$PluginVersion'. Use a version such as 1.0.0, 1.0.0b1, or 1.0.0-beta.1."
 }
 if ($ModelName -notmatch '^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?$' -or
     @($ModelName -split '\.', 2)[0] -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$') {

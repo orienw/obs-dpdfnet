@@ -52,7 +52,7 @@ function Read-BuildProvenance {
     if ($Provenance.sourceCommit -notmatch '^[0-9a-fA-F]{40,64}$') {
         throw "Build provenance contains an invalid source commit."
     }
-    if ($Provenance.pluginVersion -notmatch '^\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?$' -or
+    if ($Provenance.pluginVersion -cnotmatch $DpdfnetPluginVersionPattern -or
         $Provenance.obsVersion -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' -or
         $Provenance.onnxRuntimeVersion -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') {
         throw "Build provenance contains invalid version metadata."

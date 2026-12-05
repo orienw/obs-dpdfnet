@@ -155,7 +155,6 @@ jobs:
           if-no-files-found: error
           path: |
             build/obs-dpdfnet-*-windows-x64.zip
-            build/release-notes-v*.md
             build/release-commit-v*.txt
             build/msvc/Release/tests-passed.txt
 
@@ -167,8 +166,8 @@ jobs:
   # Releasing: set the version in VERSION, push that commit to main, then
   #   git tag -a v<version> -m "obs-dpdfnet <version>" && git push origin v<version>
   # build-and-test and macos build and test the tag, and this job turns their
-  # zips into a draft release. Write the "What's Changed" section in the draft
-  # and publish it. If this job refuses the tag, delete the tag locally and on
+  # zips into a draft release. Write the release notes in the draft and
+  # publish it. If this job refuses the tag, delete the tag locally and on
   # GitHub, fix the problem, and tag again.
   release:
     needs: [build-and-test, macos]
@@ -205,11 +204,11 @@ jobs:
             exit 1
           fi
           prerelease=()
-          if [[ "$version" == 0.* || "$version" == *-* ]]; then
+          if [[ "$version" == 0.* || "$version" == *[a-zA-Z-]* ]]; then
             prerelease=(--prerelease)
           fi
           gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" \
             --draft "${prerelease[@]}" \
             --title "$version" \
-            --notes-file "build/release-notes-v$version.md" \
+            --notes "" \
             "$zip" "$mac_zip"

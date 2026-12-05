@@ -15,6 +15,11 @@
 __asm__(WEIGHT_SECTION
         ".balign 32\n" WEIGHT_PREFIX "dpdfnet_weights2:\n.incbin \"@weights2@\"\n"
         ".balign 32\n" WEIGHT_PREFIX "dpdfnet_weights8:\n.incbin \"@weights8@\"\n.text\n");
+// Bind directly to these local labels. With a GOT reference, GNU ld on
+// AArch64 can resolve both arrays to the start of the same read-only section.
+#if defined(__ELF__)
+__attribute__((visibility("hidden")))
+#endif
 extern const float dpdfnet_weights2[], dpdfnet_weights8[];
 
 dpdfnet_model *dpdfnet_ceva_create(dpdfnet_model_id id) {

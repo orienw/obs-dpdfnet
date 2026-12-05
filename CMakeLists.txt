@@ -2,14 +2,13 @@
 
 cmake_minimum_required(VERSION 3.24)
 
-# VERSION is the one place the release version lives. It may carry a
-# pre-release suffix such as -rc1, which project() cannot, so project() gets
-# the bare number and the plugin reports the full version.
+# project() takes the numeric part of VERSION. The plugin reports the full
+# version, including pre-release suffixes such as b1 and -rc1.
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" dpdfnet_version)
 string(STRIP "${dpdfnet_version}" dpdfnet_version)
-if(NOT dpdfnet_version MATCHES "^([0-9]+[.][0-9]+[.][0-9]+)(-[A-Za-z0-9.]+)?$")
-  message(FATAL_ERROR "VERSION must hold a version such as 1.2.0 or "
-    "1.2.0-rc1, not '${dpdfnet_version}'.")
+if(NOT dpdfnet_version MATCHES "^([0-9]+[.][0-9]+[.][0-9]+)(-[A-Za-z0-9.]+|[A-Za-z][A-Za-z0-9.]*)?$")
+  message(FATAL_ERROR "Invalid VERSION '${dpdfnet_version}'. Use a version "
+    "such as 1.2.0, 1.2.0b1, or 1.2.0-beta.1.")
 endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS VERSION)
 
@@ -529,8 +528,11 @@ elseif(APPLE)
   set_property(TARGET obs-dpdfnet APPEND PROPERTY LINK_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/exports-macos.txt"
   )
-  # A bundle's binary carries the bundle's name and no extension.
-  set_target_properties(obs-dpdfnet PROPERTIES SUFFIX "")
+  # libobs appends .so to an extensionless path outside a .plugin bundle.
+  set_target_properties(obs-dpdfnet PROPERTIES
+    SUFFIX ""
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/${default_plugin_destination}"
+  )
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND DPDFNET_INSTALL_RUNTIME_DEPENDENCIES)
