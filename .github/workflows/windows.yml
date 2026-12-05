@@ -13,45 +13,47 @@ permissions:
 jobs:
   build-and-test:
     runs-on: windows-2025
+    defaults:
+      run:
+        shell: pwsh
 
     steps:
       - uses: actions/checkout@v7
 
-      - name: Test Windows scripts
-        shell: pwsh
-        run: |
-          ./tests/install-windows-tests.ps1
-          ./tests/build-windows-tests.ps1
+      - name: Test the download script
+        run: ./tests/download-archive-tests.ps1
 
-      # The tests run on the current OBS, and the module test also loads the
-      # plugin into the oldest OBS it supports, the one it is built against.
-      - name: Download OBS runtimes
-        shell: pwsh
+      # OBS publishes no development files for Windows. The headers come from
+      # its source archive and obs.dll from its release zip; see cmake/windows.
+      # OBS refuses a plugin built against a newer OBS than itself, so the
+      # build uses the oldest OBS it supports and the tests also run on the
+      # current one.
+      - name: Download dependencies
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           . ./scripts/dependency-versions.ps1
+          New-Item -ItemType Directory -Force third_party | Out-Null
           $runtimes = [ordered]@{
-            OBS_INSTALL_DIR = $DpdfnetCurrentObsVersion
-            OBS_MINIMUM_INSTALL_DIR = $DpdfnetMinimumObsVersion
+            OBS_MINIMUM_DIR = $DpdfnetMinimumObsVersion
+            OBS_CURRENT_DIR = $DpdfnetCurrentObsVersion
           }
-          New-Item -ItemType Directory -Force build/obs-runtime | Out-Null
           foreach ($variable in $runtimes.Keys) {
             $version = $runtimes[$variable]
             $expected = $DpdfnetKnownObsRuntimeHashes[$version]
             if (!$expected) { throw "No pinned hash for the OBS $version runtime" }
-            $zip = "build/obs-runtime/OBS-Studio-$version-Windows-x64.zip"
+            $zip = "third_party/OBS-Studio-$version-Windows-x64.zip"
             gh release download $version `
               --repo obsproject/obs-studio `
               --pattern "OBS-Studio-$version-Windows-x64.zip" `
-              --dir build/obs-runtime
+              --dir third_party
             if ($LASTEXITCODE -ne 0) { throw "Could not download the OBS $version runtime" }
             $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($actual -ne $expected) {
               throw "OBS $version runtime hash mismatch: expected $expected, got $actual"
             }
-            Expand-Archive $zip "build/obs-runtime/$version"
-            $obsDll = Get-ChildItem "build/obs-runtime/$version" -Recurse `
+            Expand-Archive $zip "third_party/obs-$version"
+            $obsDll = Get-ChildItem "third_party/obs-$version" -Recurse `
               -Filter obs.dll | Where-Object { $_.FullName -match 'bin\\64bit\\obs\.dll$' } |
               Select-Object -First 1
             if (!$obsDll) { throw "The OBS $version archive contains no x64 obs.dll" }
@@ -59,8 +61,25 @@ jobs:
             "$variable=$obsRoot" | Out-File $env:GITHUB_ENV -Append
           }
 
+          $version = $DpdfnetMinimumObsVersion
+          ./scripts/download-archive.ps1 `
+            -Uri "https://github.com/obsproject/obs-studio/archive/refs/tags/$version.zip" `
+            -OutFile third_party/obs-source.zip `
+            -Sha256 $DpdfnetKnownObsArchiveHashes[$version]
+          Expand-Archive third_party/obs-source.zip third_party
+          "OBS_SOURCE_DIR=$PWD\third_party\obs-studio-$version" | Out-File $env:GITHUB_ENV -Append
+
+          $version = $DpdfnetDefaultOnnxRuntimeVersion
+          $archive = "onnxruntime-win-x64-$version"
+          ./scripts/download-archive.ps1 `
+            -Uri "https://github.com/microsoft/onnxruntime/releases/download/v$version/$archive.zip" `
+            -OutFile "third_party/$archive.zip" `
+            -Sha256 $DpdfnetKnownOnnxRuntimeHashes[$version] `
+            -FallbackUri (Get-DpdfnetOnnxRuntimeMirrorUri $version)
+          Expand-Archive "third_party/$archive.zip" third_party
+          "ONNXRUNTIME_ROOT=$PWD\third_party\$archive" | Out-File $env:GITHUB_ENV -Append
+
       - name: Verify generated model fixtures
-        shell: pwsh
         run: |
           python -m pip install onnx==1.21.0
           python tests/generate_model_contract_fixtures.py build/generated-fixtures
@@ -79,7 +98,6 @@ jobs:
           }
 
       - name: Build the Ceva inference DLL
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -105,46 +123,116 @@ jobs:
           "CEVA_SDK=$sdk" | Out-File $env:GITHUB_ENV -Append
 
       - name: Build
-        shell: pwsh
         run: |
-          ./scripts/build-windows-msvc.ps1 -ObsInstallDir $env:OBS_INSTALL_DIR -CevaSdk $env:CEVA_SDK
+          cmake -S . -B build -A x64 `
+            "-Dlibobs_DIR=$PWD\cmake\windows" `
+            "-DOBS_SOURCE_DIR=$env:OBS_SOURCE_DIR" `
+            "-DOBS_INSTALL_DIR=$env:OBS_MINIMUM_DIR" `
+            "-DONNXRUNTIME_ROOT=$env:ONNXRUNTIME_ROOT" `
+            "-DDPDFNET_CEVA_SDK=$env:CEVA_SDK" `
+            -DDPDFNET_WARNINGS_AS_ERRORS=ON `
+            -DDPDFNET_ENABLE_CEVA=ON `
+            -DDPDFNET_BUILD_TESTS=ON `
+            -DDPDFNET_BUILD_MODEL_SMOKE=ON `
+            -DDPDFNET_BUILD_STREAM_DUMP=ON `
+            -DDPDFNET_BUILD_PROCESSOR_BENCHMARK=ON `
+            -DDPDFNET_BUILD_QUALITY_BENCHMARK=ON
+          if ($LASTEXITCODE -ne 0) { throw "Could not configure the plugin" }
+          cmake --build build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "Could not build the plugin" }
 
-      # Pushes run the same tests while packaging the release candidate.
+      # The binaries find the OBS they were linked against, the minimum one.
+      # The module test names the libobs it loaded the plugin into.
       - name: Test
-        if: github.event_name != 'push'
-        shell: pwsh
-        run: |
-          ./scripts/test-windows.ps1 `
-            -ObsInstallDir $env:OBS_INSTALL_DIR `
-            -MinimumObsInstallDir $env:OBS_MINIMUM_INSTALL_DIR `
-            -RequireCleanProvenance
-
-      - name: Test and package release candidate
-        if: github.event_name == 'push'
-        shell: pwsh
         run: |
           . ./scripts/dependency-versions.ps1
-          ./scripts/release-windows.ps1 `
-            -Version $DpdfnetDefaultPluginVersion `
-            -ObsInstallDir $env:OBS_INSTALL_DIR `
-            -MinimumObsInstallDir $env:OBS_MINIMUM_INSTALL_DIR `
-            -CevaSdk $env:CEVA_SDK `
-            -SkipBuild
-          # The Ceva source the DLL was built from, for the release page.
-          Copy-Item -LiteralPath build/ceva/source-archive/ceva-source.tar.gz `
-            -Destination "build/obs-dpdfnet-$DpdfnetDefaultPluginVersion-ceva-source.tar.gz"
+          ctest --test-dir build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "The tests failed" }
+          $output = ctest --test-dir build -C Release -R '^installed-module$' --verbose
+          if (!($output | Select-String -SimpleMatch "libobs $DpdfnetMinimumObsVersion")) {
+            throw "The module test did not run on OBS $DpdfnetMinimumObsVersion"
+          }
+
+      # The tests that use libobs run again on the current OBS: the same
+      # binaries, with its DLLs first on PATH.
+      - name: Test on the current OBS
+        run: |
+          . ./scripts/dependency-versions.ps1
+          $tests = @((ctest --test-dir build -C Release --show-only=json-v1 | ConvertFrom-Json).tests |
+            Where-Object { $_.name -in @("processor", "filter-integration", "installed-module") })
+          if ($tests.Count -ne 3) { throw "Expected three tests that use libobs" }
+          $env:PATH = "$env:OBS_CURRENT_DIR\bin\64bit;$env:PATH"
+          foreach ($test in $tests) {
+            $program, $arguments = $test.command
+            $output = & $program @arguments
+            $output
+            if ($LASTEXITCODE -ne 0) { throw "$($test.name) failed on the current OBS" }
+          }
+          # The module test ran last.
+          if (!($output | Select-String -SimpleMatch "libobs $DpdfnetCurrentObsVersion")) {
+            throw "The module test did not run on OBS $DpdfnetCurrentObsVersion"
+          }
+
+      - name: Check the install
+        run: |
+          cmake --install build --config Release --prefix install
+          if ($LASTEXITCODE -ne 0) { throw "Could not install the plugin" }
+          $linker = (Select-String -LiteralPath build/CMakeCache.txt `
+            -Pattern '^CMAKE_LINKER:[A-Z]*=(.*)$').Matches[0].Groups[1].Value
+          $plugin = (Resolve-Path install\obs-dpdfnet\bin\64bit\obs-dpdfnet.dll).Path
+          $imports = & $linker /dump /dependents $plugin
+          if ($LASTEXITCODE -ne 0) { throw "Could not read the plugin's imports" }
+          $imports
+          foreach ($dll in @("obs.dll", "onnxruntime_dpdfnet.dll", "obs-dpdfnet-ceva.dll")) {
+            if (!($imports -match "^\s+$([regex]::Escape($dll))\s*$")) {
+              throw "The plugin does not import $dll"
+            }
+          }
+          if ($imports -match '^\s+onnxruntime\.dll\s*$') {
+            throw "The plugin still imports the stock ONNX Runtime"
+          }
+          # Only OBS entry points may be exported. Each export is a row of
+          # ordinal, hint, address, and name.
+          $exports = & $linker /dump /exports $plugin
+          if ($LASTEXITCODE -ne 0) { throw "Could not read the plugin's exports" }
+          $exports
+          $names = @($exports | ForEach-Object {
+            if ($_ -match '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)') { $Matches[1] }
+          })
+          if (!$names -or ($names -notmatch '^obs_module_')) {
+            throw "The plugin exports symbols other than OBS entry points"
+          }
+          # Nothing more and nothing less than the expected files.
+          Push-Location install
+          $installed = Get-ChildItem -Recurse -File | Resolve-Path -Relative |
+            ForEach-Object { $_.Replace('\', '/') }
+          Pop-Location
+          $difference = Compare-Object (Get-Content tests/windows-install-files.txt) $installed -CaseSensitive
+          if ($difference) {
+            $difference | Out-String | Write-Host
+            throw "The install does not hold the expected files"
+          }
 
       - name: Benchmark
-        shell: pwsh
         run: |
-          ./scripts/benchmark-windows.ps1 -ObsInstallDir $env:OBS_INSTALL_DIR
+          $env:PATH = "$env:OBS_CURRENT_DIR\bin\64bit;$env:PATH"
+          $models = @(
+            "models/dpdfnet8_48khz_hr.onnx", "models/dpdfnet2_48khz_hr.onnx",
+            "--ceva8", "--ceva2"
+          )
+          foreach ($model in $models) {
+            foreach ($rate in @(44100, 48000, 96000)) {
+              ./build/Release/dpdfnet-processor-benchmark.exe $model $rate |
+                Tee-Object -Append build/processor-benchmark.txt
+              if ($LASTEXITCODE -ne 0) { throw "The benchmark failed for $model at $rate Hz" }
+            }
+          }
 
       - name: Compare release models with the pinned Ceva exports
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
         run: |
-          $env:PATH = "$(Join-Path $env:OBS_INSTALL_DIR 'bin/64bit');$env:PATH"
-          python tests/compare-bundled-models.py build/msvc/Release build/model-comparison --regenerate
+          $env:PATH = "$env:OBS_CURRENT_DIR\bin\64bit;$env:PATH"
+          python tests/compare-bundled-models.py build/Release build/model-comparison --regenerate
 
       - name: Upload benchmark report
         uses: actions/upload-artifact@v7
@@ -152,8 +240,34 @@ jobs:
           name: processor-benchmark
           path: build/processor-benchmark.txt
 
+      - name: Package release candidate
+        if: github.event_name != 'pull_request'
+        run: |
+          . ./scripts/dependency-versions.ps1
+          ./scripts/release-windows.ps1 build
+          # The notes name the versions this job pins, and the plugin in the
+          # zip loads from a folder that holds nothing else.
+          Expand-Archive build/obs-dpdfnet-*-windows-x64.zip unpacked
+          foreach ($line in @(
+            "Built against OBS Studio $DpdfnetMinimumObsVersion and ONNX Runtime $DpdfnetDefaultOnnxRuntimeVersion.",
+            "The combined plugin is distributed under GPLv3."
+          )) {
+            if (!(Select-String -LiteralPath unpacked/INSTALL.txt -Pattern $line -SimpleMatch)) {
+              throw "INSTALL.txt does not say: $line"
+            }
+          }
+          $plugin = Join-Path $PWD "unpacked\obs-dpdfnet"
+          $env:PATH = "$env:OBS_MINIMUM_DIR\bin\64bit;$env:PATH"
+          ./build/module-test/Release/dpdfnet-module-test.exe `
+            (Join-Path $plugin "bin\64bit\obs-dpdfnet.dll") (Join-Path $plugin "data")
+          if ($LASTEXITCODE -ne 0) { throw "The plugin in the zip did not load" }
+          # The Ceva source the DLL was built from, for the release page.
+          $version = (Get-Content -Raw VERSION).Trim()
+          Copy-Item -LiteralPath build/ceva/source-archive/ceva-source.tar.gz `
+            -Destination "build/obs-dpdfnet-$version-ceva-source.tar.gz"
+
       - name: Upload release candidate
-        if: github.event_name == 'push'
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
         with:
           name: windows-release
@@ -161,7 +275,6 @@ jobs:
           path: |
             build/obs-dpdfnet-*-windows-x64.zip
             build/obs-dpdfnet-*-ceva-source.tar.gz
-            build/release-commit-v*.txt
 
   # The macOS zip for a release tag, built and tested by the macOS workflow.
   macos:
@@ -197,10 +310,6 @@ jobs:
           mac_zip="build/obs-dpdfnet-$version-macos-arm64.zip"
           if [ ! -f "$zip" ] || [ ! -f "$mac_zip" ]; then
             echo "::error::$GITHUB_REF_NAME does not match the version in VERSION"
-            exit 1
-          fi
-          if [ "$(tr -d '[:space:]' < "build/release-commit-v$version.txt")" != "$GITHUB_SHA" ]; then
-            echo "::error::The zip was not built from $GITHUB_SHA"
             exit 1
           fi
           status="$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)"

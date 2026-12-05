@@ -28,7 +28,6 @@ jobs:
       OBS_SHA256: b36f4e9da5f2f17c733ba711c8fe0656d6b0cd573cfe96eeb3e68325cffef739
       ONNXRUNTIME_VERSION: 1.32.0
       ONNXRUNTIME_SHA256: 8ddca23f532b9d4fbb279ba9b08dab6c0ac94fdc9aec2eb44a1db7049216c043
-      # The same archive scripts/build-windows-msvc.ps1 pins.
       SIMDE_COMMIT: f3e8262173b7089db9a9d57a9ecef8dd07ad9c97
       SIMDE_SHA256: 3d95ef8de11ed9aea4e75fc5c1f7b60f1d01b9dfd67b48c42fbffbb3baa64589
 

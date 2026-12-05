@@ -1,217 +1,94 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# Builds, stages, and zips the Windows release.
+# Windows release artifact staging: build -> install -> zip.
 #
-# CI runs this for every push to main and every release tag; the release job in
-# .github/workflows/windows.yml publishes its output. Run it locally to check a
-# release build before tagging.
+# CI runs this for every push to main and every release tag, after the build
+# and tests; the release job in .github/workflows/windows.yml publishes its
+# output. Run it locally to check a release build before tagging.
 #
-#   .\scripts\release-windows.ps1 -Version <version>
-#   .\scripts\release-windows.ps1 -Version <version> -SkipBuild
+#   .\scripts\release-windows.ps1 <build-dir>
+#
+# The build directory must be configured with cmake/windows and the default
+# install destinations, as BUILDING.md describes.
 
-[CmdletBinding(PositionalBinding = $false)]
 param(
-    [Parameter(Mandatory = $true)][string]$Version,
-    [string]$ObsInstallDir = "C:\Program Files\obs-studio",
-    # The OBS the plugin was built against, to check that it loads there too.
-    [string]$MinimumObsInstallDir = "",
-    [string]$ObsVersion = "",
-    [string]$OnnxRuntimeVersion = "",
-    [string]$CevaSdk = "",
-    [string]$Repo = "orienw/obs-dpdfnet",
-    [switch]$SkipBuild
+    [Parameter(Mandatory = $true)][string]$BuildDir
 )
 
 $ErrorActionPreference = "Stop"
 
-. (Join-Path $PSScriptRoot "dependency-versions.ps1")
+$Cache = Join-Path $BuildDir "CMakeCache.txt"
+if (!(Test-Path -LiteralPath $Cache -PathType Leaf)) {
+    throw "usage: release-windows.ps1 <build-dir>"
+}
+$BuildDir = (Resolve-Path -LiteralPath $BuildDir).Path
 
-function Assert-NoReparsePoints {
-    param([Parameter(Mandatory = $true)][string]$Path)
+function Get-Cached {
+    param([string]$Name)
 
-    $Pending = [System.Collections.Generic.Stack[string]]::new()
-    $Pending.Push($Path)
-    while ($Pending.Count -gt 0) {
-        $Item = Get-Item -Force -LiteralPath $Pending.Pop()
-        if (($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-            throw "Release staging paths may not contain a symbolic link or junction: $($Item.FullName)"
-        }
-        if ($Item.PSIsContainer) {
-            foreach ($Child in Get-ChildItem -Force -LiteralPath $Item.FullName) {
-                $Pending.Push($Child.FullName)
-            }
-        }
+    $Pattern = '^{0}:[A-Z]*=(.*)$' -f $Name
+    foreach ($Line in Get-Content -LiteralPath $Cache) {
+        if ($Line -match $Pattern) { return $Matches[1] }
     }
 }
 
-if ([string]::IsNullOrWhiteSpace($ObsVersion)) { $ObsVersion = $DpdfnetMinimumObsVersion }
-if ([string]::IsNullOrWhiteSpace($OnnxRuntimeVersion)) { $OnnxRuntimeVersion = $DpdfnetDefaultOnnxRuntimeVersion }
-
-if ($Version -cnotmatch $DpdfnetPluginVersionPattern) {
-    throw "Invalid plugin version '$Version'. Use a version such as 1.0.0, 1.0.0b1, or 1.0.0-beta.1."
+# Other destinations would not install the folder the zip promises, and
+# absolute ones would install outside the staging directory.
+if ((Get-Cached "DPDFNET_PLUGIN_DESTINATION") -cne "obs-dpdfnet/bin/64bit" -or
+    (Get-Cached "DPDFNET_DATA_DESTINATION") -cne "obs-dpdfnet/data") {
+    throw "$BuildDir does not use the default install destinations"
 }
-# The release version must match the version baked into the plugin from VERSION.
-if ($Version -cne $DpdfnetDefaultPluginVersion) {
-    throw "Version '$Version' does not match '$DpdfnetDefaultPluginVersion' in VERSION. Bump VERSION first."
+$ObsSource = Get-Cached "OBS_SOURCE_DIR"
+if (!$ObsSource -or !(Test-Path -LiteralPath "$ObsSource\libobs\obs-config.h" -PathType Leaf)) {
+    throw "$BuildDir was not configured with cmake/windows"
 }
 
+# Bring the build up to date first, so the zip holds the version it is named
+# for.
+cmake --build $BuildDir --config Release
+if ($LASTEXITCODE -ne 0) { throw "The build failed" }
+$Version = (Get-Content -Raw -LiteralPath (Join-Path (Get-Cached "CMAKE_HOME_DIRECTORY") "VERSION")).Trim()
+
+# The notes describe what the build used, not what the repository pins.
+$ObsConfig = Get-Content -Raw -LiteralPath "$ObsSource\libobs\obs-config.h"
+$ObsApi = foreach ($Part in @("MAJOR", "MINOR", "PATCH")) {
+    if ($ObsConfig -notmatch ('(?m)^#define LIBOBS_API_{0}_VER (\d+)\s*$' -f $Part)) {
+        throw "$ObsSource\libobs\obs-config.h does not state an OBS version"
+    }
+    $Matches[1]
+}
+$ObsVersion = $ObsApi -join "."
 # OBS compares only major.minor, so the zip runs on this OBS or any later one.
-$ObsMajorMinor = (($ObsVersion -split '\.')[0..1]) -join '.'
+$ObsMajorMinor = "$($ObsApi[0]).$($ObsApi[1])"
 
-$PinnedObsArchiveHash = $DpdfnetKnownObsArchiveHashes[$ObsVersion]
-$PinnedOrtArchiveHash = $DpdfnetKnownOnnxRuntimeHashes[$OnnxRuntimeVersion]
-if (!$PinnedObsArchiveHash -or !$PinnedOrtArchiveHash) {
-    throw "Release staging requires pinned OBS and ONNX Runtime versions."
-}
-
-$Root = Resolve-Path (Join-Path $PSScriptRoot "..")
-$Configuration = "Release"
-$BuildDir = Join-Path $Root "build\msvc"
-$OutDir = Join-Path $Root "build"
-$Staging = Join-Path $OutDir "release-staging"
-$PluginStage = Join-Path $Staging "obs-dpdfnet"
-$ZipName = "obs-dpdfnet-$Version-windows-x64.zip"
-$ZipPath = Join-Path $OutDir $ZipName
-$CommitPath = Join-Path $OutDir "release-commit-v$Version.txt"
-$Tag = "v$Version"
-
-if (Test-Path -LiteralPath $OutDir) {
-    $OutDirItem = Get-Item -Force -LiteralPath $OutDir
-    if (!$OutDirItem.PSIsContainer) {
-        throw "Release output path is not a directory: $OutDir"
-    }
-    if (($OutDirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-        throw "Release output path may not be a symbolic link or junction: $OutDir"
-    }
-}
-
-# Purge this version's prior outputs up front so a failed rerun can never
-# leave a stale zip alongside a fresh commit stamp.
-foreach ($StaleOutput in @($ZipPath, $CommitPath)) {
-    if (Test-Path $StaleOutput) { Remove-Item -Force $StaleOutput }
-}
-
-# 1. Build with the version baked in (skip to reuse an existing build).
-if (-not $SkipBuild) {
-    & (Join-Path $PSScriptRoot "build-windows-msvc.ps1") `
-        -PluginVersion $Version `
-        -ObsInstallDir $ObsInstallDir `
-        -ObsVersion $ObsVersion `
-        -OnnxRuntimeVersion $OnnxRuntimeVersion `
-        -CevaSdk $CevaSdk `
-        -Configuration $Configuration
-}
-
-# The behavioral gate always runs, including with -SkipBuild. It rejects stale
-# test binaries and a dirty source tree before any files enter release staging.
-& (Join-Path $PSScriptRoot "test-windows.ps1") `
-    -ObsInstallDir $ObsInstallDir `
-    -MinimumObsInstallDir $MinimumObsInstallDir `
-    -Configuration $Configuration `
-    -RequireCleanProvenance
-
-$PluginDll = Join-Path $BuildDir "$Configuration\obs-dpdfnet.dll"
-if (!(Test-Path $PluginDll)) {
-    throw "Plugin DLL not found at $PluginDll. Run without -SkipBuild."
-}
-
-# A skipped build may only be reused for the exact release inputs that
-# produced it. The test gate has already verified every recorded artifact
-# hash; these checks prevent relabeling those binaries at packaging time.
-$BuildProvenancePath = Join-Path $BuildDir "$Configuration\build-provenance.json"
-if (!(Test-Path $BuildProvenancePath -PathType Leaf)) {
-    throw "No complete build provenance at $BuildProvenancePath. Re-run without -SkipBuild."
-}
+# A fresh directory, so nothing from an earlier run can enter the zip.
+$Staging = Join-Path ([System.IO.Path]::GetTempPath()) ("obs-dpdfnet-release-" + [guid]::NewGuid().ToString("N"))
 try {
-    $BuildProvenance = Get-Content -Raw -LiteralPath $BuildProvenancePath | ConvertFrom-Json
-} catch {
-    throw "Build provenance is not valid JSON: $BuildProvenancePath"
-}
-if ($BuildProvenance.schemaVersion -ne 2) {
-    throw "Unsupported build provenance schema '$($BuildProvenance.schemaVersion)'."
-}
-if ($BuildProvenance.obsSourceArchiveSha256 -cne $PinnedObsArchiveHash -or
-    $BuildProvenance.onnxRuntimeArchiveSha256 -cne $PinnedOrtArchiveHash) {
-    throw "Build provenance dependency archive hashes do not match the pinned release inputs."
-}
-if ([bool]$BuildProvenance.cevaEnabled -ne [bool]$CevaSdk) {
-    throw "The build's Ceva setting differs from the requested release. Use -CevaSdk for a native-enabled build."
-}
-$ExpectedBuildMetadata = [ordered]@{
-    pluginVersion = $Version
-    obsVersion = $ObsVersion
-    onnxRuntimeVersion = $OnnxRuntimeVersion
-    onnxRuntimeReportedVersion = $OnnxRuntimeVersion
-    configuration = $Configuration
-    architecture = "x64"
-}
-foreach ($Property in $ExpectedBuildMetadata.Keys) {
-    if ([string]$BuildProvenance.$Property -cne [string]$ExpectedBuildMetadata[$Property]) {
-        throw "Build provenance records $Property '$($BuildProvenance.$Property)', but this release requests '$($ExpectedBuildMetadata[$Property])'. Rebuild with matching inputs."
-    }
-}
-if ($BuildProvenance.sourceDirty -isnot [bool] -or $BuildProvenance.sourceDirty) {
-    throw "The staged build was not produced from a clean working tree. Commit and rebuild before releasing."
-}
-if ($BuildProvenance.sourceCommit -notmatch '^[0-9a-fA-F]{40,64}$') {
-    throw "Build provenance contains an invalid source commit."
-}
-$PluginArtifact = @($BuildProvenance.artifacts | Where-Object { $_.path -ceq "obs-dpdfnet.dll" })
-if ($PluginArtifact.Count -ne 1 -or $PluginArtifact[0].sha256 -notmatch '^[0-9a-fA-F]{64}$') {
-    throw "Build provenance does not contain exactly one valid plugin DLL hash."
-}
+    cmake --install $BuildDir --config Release --prefix $Staging
+    if ($LASTEXITCODE -ne 0) { throw "The install failed" }
 
-# 2. Stage the install layout with the existing installer, into a clean dir.
-if (Test-Path -LiteralPath $Staging) {
-    $StagingItem = Get-Item -Force -LiteralPath $Staging
-    if (!$StagingItem.PSIsContainer) {
-        throw "Release staging path is not a directory: $Staging"
+    $Runtime = Join-Path $Staging "obs-dpdfnet\bin\64bit\onnxruntime_dpdfnet.dll"
+    if (!(Test-Path -LiteralPath $Runtime -PathType Leaf)) {
+        throw "$BuildDir does not bundle ONNX Runtime"
     }
-    Assert-NoReparsePoints -Path $Staging
-    Remove-Item -Recurse -Force -LiteralPath $Staging
-}
-New-Item -ItemType Directory -Force -Path $PluginStage | Out-Null
-& (Join-Path $PSScriptRoot "install-windows.ps1") `
-    -BuildDir $BuildDir `
-    -Configuration $Configuration `
-    -PluginRoot $PluginStage
-
-$StagedArtifacts = @(
-    @{ Name = "obs-dpdfnet.dll"; Path = (Join-Path $PluginStage "bin\64bit\obs-dpdfnet.dll") },
-    @{ Name = "onnxruntime_dpdfnet.dll"; Path = (Join-Path $PluginStage "bin\64bit\onnxruntime_dpdfnet.dll") },
-    @{ Name = "onnxruntime_providers_shared.dll"; Path = (Join-Path $PluginStage "bin\64bit\onnxruntime_providers_shared.dll") }
-)
-$BinaryLicense = "The plugin source is GPL-2.0-or-later. See data\LICENSE."
-if ($BuildProvenance.cevaEnabled) {
-    $StagedArtifacts += @{ Name = "obs-dpdfnet-ceva.dll"; Path = (Join-Path $PluginStage "bin\64bit\obs-dpdfnet-ceva.dll") }
-    $BinaryLicense = "The combined plugin is distributed under GPLv3. See data\LICENSES\GPL-3.0.txt. Ceva's inference code and weights are Apache-2.0."
-}
-foreach ($Artifact in $StagedArtifacts) {
-    $ManifestEntry = @($BuildProvenance.artifacts | Where-Object { $_.path -ceq $Artifact.Name })
-    if ($ManifestEntry.Count -ne 1 -or !(Test-Path $Artifact.Path -PathType Leaf)) {
-        throw "The staged release is missing the verified build artifact $($Artifact.Name)."
+    # The product version starts with the release, such as 1.32.0.
+    if ((Get-Item -LiteralPath $Runtime).VersionInfo.ProductVersion -notmatch '^\d+\.\d+\.\d+') {
+        throw "$Runtime does not state an ONNX Runtime version"
     }
-    $StagedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Artifact.Path).Hash.ToLowerInvariant()
-    if ($StagedHash -cne $ManifestEntry[0].sha256.ToLowerInvariant()) {
-        throw "The staged $($Artifact.Name) does not match the verified build artifact."
+    $OnnxRuntimeVersion = $Matches[0]
+    # The notes below point at these, and the runtime may not ship without them.
+    foreach ($Notice in @("ONNXRuntime-LICENSE.txt", "ThirdPartyNotices.txt")) {
+        if (!(Test-Path -LiteralPath (Join-Path $Staging "obs-dpdfnet\data\$Notice") -PathType Leaf)) {
+            throw "$BuildDir does not bundle ONNX Runtime's $Notice"
+        }
     }
-}
-Copy-Item -LiteralPath $BuildProvenancePath `
-    -Destination (Join-Path $PluginStage "data\build-provenance.json") -Force
 
-# INSTALL.txt points at these. The installer copies them or fails.
-foreach ($Notice in @("ThirdPartyNotices.txt", "ONNXRuntime-LICENSE.txt")) {
-    if (!(Test-Path -LiteralPath (Join-Path $PluginStage "data\$Notice") -PathType Leaf)) {
-        throw "The staged release is missing data\$Notice."
+    $BinaryLicense = "The plugin source is GPL-2.0-or-later. See data\LICENSE."
+    if (Test-Path -LiteralPath (Join-Path $Staging "obs-dpdfnet\data\LICENSES\GPL-3.0.txt") -PathType Leaf) {
+        $BinaryLicense = "The combined plugin is distributed under GPLv3. See data\LICENSES\GPL-3.0.txt. Ceva's inference code and weights are Apache-2.0."
     }
-}
 
-# The commit stamp comes from the hash-bound build manifest, never from HEAD at
-# staging time.
-$ReleaseCommit = $BuildProvenance.sourceCommit.ToLowerInvariant()
-
-# 3. INSTALL.txt at the zip root.
-$InstallTxt = @"
+    $InstallTxt = @"
 obs-dpdfnet $Version - Windows x64
 DPDFNet local speech-enhancement audio filter for OBS Studio.
 
@@ -240,18 +117,16 @@ LICENSING
 - Details: data\THIRD_PARTY.md, data\LICENSES\, data\ThirdPartyNotices.txt,
   data\ONNXRuntime-LICENSE.txt.
 
-Source code: https://github.com/$Repo (release tag $Tag)
+Source code: https://github.com/orienw/obs-dpdfnet (release tag v$Version)
 "@
-Set-Content -Encoding ASCII -Path (Join-Path $Staging "INSTALL.txt") -Value $InstallTxt
+    Set-Content -Encoding ASCII -Path (Join-Path $Staging "INSTALL.txt") -Value $InstallTxt
 
-# 4. Zip.
-if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
-Compress-Archive -Path $PluginStage, (Join-Path $Staging "INSTALL.txt") -DestinationPath $ZipPath
-
-# 5. Write the commit stamp only after the zip is complete.
-Set-Content -Encoding ASCII -Path $CommitPath -Value $ReleaseCommit
-
-Write-Host ""
-Write-Host "Staged $ZipName"
-Write-Host "  zip:    $ZipPath"
-Write-Host "  commit: $ReleaseCommit"
+    $Zip = Join-Path $BuildDir "obs-dpdfnet-$Version-windows-x64.zip"
+    if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip -Force }
+    Compress-Archive -Path (Join-Path $Staging "obs-dpdfnet"), (Join-Path $Staging "INSTALL.txt") -DestinationPath $Zip
+} finally {
+    if (Test-Path -LiteralPath $Staging) {
+        Remove-Item -LiteralPath $Staging -Recurse -Force
+    }
+}
+Write-Host "Staged $Zip"

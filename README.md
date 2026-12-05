@@ -104,7 +104,7 @@ Enabling **Show details** in the **Diagnostics** group displays processing measu
 
 ## Building from source
 
-See [BUILDING.md](BUILDING.md) for Windows PowerShell scripts, Linux/macOS/Windows CMake builds, CMake options, tests, benchmarks, and custom ONNX model requirements.
+See [BUILDING.md](BUILDING.md) for CMake builds on Windows, Linux, and macOS, CMake options, tests, benchmarks, and custom ONNX model requirements.
 
 ## License
 

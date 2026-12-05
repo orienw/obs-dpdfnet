@@ -1,8 +1,7 @@
 # Third Party Components
 
-This repository contains plugin source code plus DPDFNet model artifacts. Build
-helper scripts download additional dependencies into the ignored `third_party/`
-directory.
+This repository contains plugin source code plus DPDFNet model artifacts. The
+other dependencies are downloaded for the build.
 
 ## Bundled Artifacts
 

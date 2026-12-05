@@ -2,40 +2,25 @@
 
 This guide covers building `obs-dpdfnet` from source, running tests and benchmarks, and using custom ONNX models.
 
-CI and the Windows scripts download pinned ONNX Runtime archives from Microsoft's GitHub releases. If the download fails, they try npmmirror and verify the archive against the same SHA-256 before extracting it.
-
-## Windows (PowerShell scripts)
-
-From PowerShell in the repository root:
-
-```powershell
-.\scripts\build-windows-msvc.ps1
-.\scripts\test-windows.ps1
-.\scripts\install-windows.ps1 -BuildDir .\build\msvc
-```
-
-The scripts download build inputs into `third_party/`, build into `build/`, and install into `%ProgramData%\obs-studio\plugins\obs-dpdfnet`. Restart OBS afterwards.
+CI downloads pinned ONNX Runtime archives from Microsoft's GitHub releases. If a download fails, it tries npmmirror and verifies the archive against the same SHA-256 before extracting it.
 
 ## Optional Ceva inference
 
 The Linux and macOS examples below enable Ceva with `-DDPDFNET_ENABLE_CEVA=ON`. Omit the option for an ONNX Runtime-only build. On Linux x86-64, Linux AArch64, and Apple silicon macOS, CMake downloads and verifies the pinned source archive and both weight files, then links the backend into the plugin. Releases that include Ceva carry the same archive as `obs-dpdfnet-<version>-ceva-source.tar.gz`. To build from a copy, extract it and pass `-DFETCHCONTENT_SOURCE_DIR_CEVA_UPSTREAM=` with the full path of the `DPDFNet-<commit>` directory it contains, here or to the Windows DLL build below. ARM64 builds use the SIMDe headers required by libobs. The ARM integer kernels use native NEON dot products. Linux checks for the dot product extension at runtime. All Apple silicon Macs support it. On x64 the runtime checks for AVX2 and FMA.
 
-On Windows x64, build the C DLL with [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw), CMake and Ninja. Put LLVM-MinGW's `bin` on PATH first. The plugin itself still builds with MSVC.
+On Windows x64, build the C DLL with [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw), CMake and Ninja. Put LLVM-MinGW's `bin` on PATH first. The plugin itself builds with MSVC.
 
 ```powershell
 cmake -S cmake/ceva -B build/ceva -G Ninja -DCMAKE_C_COMPILER=x86_64-w64-mingw32-clang -DCMAKE_BUILD_TYPE=Release
 cmake --build build/ceva
 cmake --install build/ceva --prefix "$PWD/build/ceva-sdk"
-.\scripts\build-windows-msvc.ps1 -CevaSdk "$PWD/build/ceva-sdk"
 ```
 
-For a Windows CMake plugin build, pass `-DDPDFNET_ENABLE_CEVA=ON` and `-DDPDFNET_CEVA_SDK=<installed SDK>`. The DLL contains both models' weights. The Windows installer copies it alongside the plugin when the plugin imports it. Use the same `-CevaSdk` option when staging a native-enabled Windows release, including with `-SkipBuild`.
+Then configure the plugin with `-DDPDFNET_ENABLE_CEVA=ON` and `"-DDPDFNET_CEVA_SDK=$PWD\build\ceva-sdk"`. The DLL contains both models' weights and installs alongside the plugin.
 
 The Windows x64 and Apple silicon release workflows include Ceva. **Faster processing** starts on and selects Ceva W7A8. Turning it off selects ONNX Runtime FP32. Custom models, builds without Ceva, and CPUs without the required instructions use FP32 and do not show the setting. **Show details** names the backend in use. Compare `dpdfnet-processor-benchmark --ceva8 48000` with the same command using the bundled DPDFNet8 ONNX path. Use `--ceva2` for DPDFNet2. Distribution terms for native-enabled builds are in [THIRD_PARTY.md](THIRD_PARTY.md).
 
-## Manual CMake builds
-
-Use CMake directly for Linux, macOS, custom OBS builds, or contributor workflows.
+## CMake builds
 
 **Requirements:**
 - CMake 3.24+
@@ -46,16 +31,20 @@ Use CMake directly for Linux, macOS, custom OBS builds, or contributor workflows
 
 Restart OBS after installing.
 
-### Windows
+### Windows (x64)
 
-Extract ONNX Runtime's `onnxruntime-win-x64-<version>.zip` so that `third_party\onnxruntime\include` exists. [scripts/dependency-versions.ps1](scripts/dependency-versions.ps1) has the pinned version and its SHA-256.
+Requires Visual Studio with the C++ tools and the ONNX Runtime `win-x64` package. [scripts/dependency-versions.ps1](scripts/dependency-versions.ps1) has the pinned version and its SHA-256.
+
+OBS does not publish development files for Windows, so `cmake/windows` stands in for its CMake package by reading headers from an OBS source tree and making an import library from an installed OBS. Check out the OBS source tree for the oldest OBS the plugin should load into. The installed OBS can be that version or a later one.
 
 ```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
-  -Dlibobs_DIR="C:\path\to\obs-studio\build_x64\libobs" `
-  -DONNXRUNTIME_ROOT="$PWD\third_party\onnxruntime"
+cmake -S . -B build -A x64 `
+  "-Dlibobs_DIR=$PWD\cmake\windows" `
+  "-DOBS_SOURCE_DIR=C:\path\to\obs-studio" `
+  "-DOBS_INSTALL_DIR=C:\Program Files\obs-studio" `
+  "-DONNXRUNTIME_ROOT=C:\path\to\onnxruntime"
 cmake --build build --config Release
-.\scripts\install-windows.ps1 -BuildDir .\build
+cmake --install build --config Release --prefix "$env:ProgramData\obs-studio\plugins"
 ```
 
 ### Linux
@@ -97,8 +86,8 @@ cmake --install build --prefix ~/Library/Application\ Support/obs-studio/plugins
 | --- | --- | --- |
 | `DPDFNET_FETCH_KISSFFT` | `ON` | Fetch KissFFT at configure time. |
 | `DPDFNET_ENABLE_CEVA` | `OFF` | Include Ceva W7A8 on Linux x86-64 or AArch64, Windows x64, or Apple silicon macOS. The filter uses it by default when available. |
-| `DPDFNET_PLUGIN_DESTINATION` | `obs-plugins/64bit` (`obs-dpdfnet.plugin/Contents/MacOS` on macOS) | Install destination for the plugin binary. |
-| `DPDFNET_DATA_DESTINATION` | `data/obs-plugins/obs-dpdfnet` (`obs-dpdfnet.plugin/Contents/Resources` on macOS) | Install destination for plugin data files. |
+| `DPDFNET_PLUGIN_DESTINATION` | `obs-plugins/64bit` (`obs-dpdfnet/bin/64bit` on Windows, `obs-dpdfnet.plugin/Contents/MacOS` on macOS) | Install destination for the plugin binary. |
+| `DPDFNET_DATA_DESTINATION` | `data/obs-plugins/obs-dpdfnet` (`obs-dpdfnet/data` on Windows, `obs-dpdfnet.plugin/Contents/Resources` on macOS) | Install destination for plugin data files. |
 | `DPDFNET_COPY_RUNTIME_DEPENDENCIES` | `ON` | Copy ONNX Runtime shared libraries next to built targets. |
 | `DPDFNET_INSTALL_RUNTIME_DEPENDENCIES` | `ON` | Install ONNX Runtime shared libraries alongside the plugin. |
 | `DPDFNET_BUILD_TESTS` | `OFF` | Register processor, model contract, libobs lifecycle, and installed-plugin tests with CTest. |
@@ -110,54 +99,42 @@ cmake --install build --prefix ~/Library/Application\ Support/obs-studio/plugins
 
 ### ONNX Runtime library naming
 
-By default, ONNX Runtime is copied next to built targets and installed with the plugin.
+By default, ONNX Runtime is copied next to built targets and installed with the plugin. The plugin's copy gets a private name so it cannot clash with another OBS plugin's ONNX Runtime.
 
-- **Linux and macOS:** The build renames the bundled library to `libonnxruntime_dpdfnet` (via `patchelf` on Linux, `install_name_tool` + ad-hoc `codesign` on macOS) so it cannot clash with another OBS plugin's ONNX Runtime.
-- **Windows:** A raw CMake install keeps the stock `onnxruntime.dll` name, which can clash with other plugins. When sharing Windows builds, use the PowerShell scripts, which rename it.
+- **Linux and macOS:** The build renames the library to `libonnxruntime_dpdfnet` (via `patchelf` on Linux, `install_name_tool` + ad-hoc `codesign` on macOS).
+- **Windows:** The build copies the library to `onnxruntime_dpdfnet.dll` and links the plugin through an import library made for that name.
 
 ## Tests and benchmarks
 
 ### Automated tests
 
-- **Linux and macOS:** Configure with `-DDPDFNET_BUILD_TESTS=ON`, build, and run `ctest --test-dir build`.
-- **Windows:** Requires Python 3 for WAV input validation. Run:
-
-  ```powershell
-  .\scripts\build-windows-msvc.ps1
-  .\scripts\test-windows.ps1
-  ```
+Configure with `-DDPDFNET_BUILD_TESTS=ON`, build, and run `ctest --test-dir build`. On Windows add `-C Release`.
 
 The test suite covers both bundled models, malformed model contracts, variable packet sizes, resampling, bypass transitions, timestamp jumps, failure circuit breakers, realtime overload pause/retry, filter lifecycle against real `libobs`, and loading the installed plugin from the build tree the way OBS does.
 
 ### Processor timing benchmark
 
-The Windows script measures both models at 44.1, 48, and 96 kHz and writes the report to `build\processor-benchmark.txt`. Native-enabled builds include timings for both ONNX Runtime FP32 and Ceva W7A8 on supported CPUs.
+Configure with `-DDPDFNET_BUILD_PROCESSOR_BENCHMARK=ON`. `dpdfnet-processor-benchmark` takes a bundled model's path and the OBS sample rate and reports how long each 10 ms packet took on ONNX Runtime FP32. Pass `--ceva8` or `--ceva2` in place of the path to measure Ceva W7A8. On Windows include the OBS runtime's `bin/64bit` directory on `PATH`.
 
-```powershell
-.\scripts\benchmark-windows.ps1
+```bash
+build/dpdfnet-processor-benchmark models/dpdfnet8_48khz_hr.onnx 48000
+build/dpdfnet-processor-benchmark --ceva8 48000
 ```
 
 Live callback timing is available directly in the filter's diagnostics panel.
 
 ### Perceptual quality benchmark
 
-Automated tests catch numerical and stream regressions, not perceived audio quality. To evaluate quality, build from a clean committed tree, place mono 48 kHz clean-speech and noise WAV files under `build\quality-corpus\`, and run:
+Automated tests catch numerical and stream regressions, not perceived audio quality. To evaluate quality, configure with `-DDPDFNET_BUILD_QUALITY_BENCHMARK=ON` and run `dpdfnet-quality-benchmark` on mono 48 kHz clean-speech and noise WAV files. The arguments are the model, the clean WAV, the noise WAV, the SNR in dB, and the output directory.
 
-```powershell
-.\scripts\quality-benchmark-windows.ps1 `
-  -CaseName re20-fan-01 `
-  -CleanWav .\build\quality-corpus\clean.wav `
-  -NoiseWav .\build\quality-corpus\fan.wav
+```bash
+build/dpdfnet-quality-benchmark models/dpdfnet8_48khz_hr.onnx clean.wav fan.wav 10 results/fp32
+build/dpdfnet-quality-benchmark --ceva8 clean.wav fan.wav 10 results/ceva
 ```
 
-Results are written per case under `build\quality-results\`, including listening WAVs and a report of SI-SDR, noise attenuation, level, clipping, and provenance. Existing results are preserved unless you pass `-Overwrite`. Compare against a baseline from the same corpus and listen before trusting a number.
+It writes listening WAVs to the output directory and prints SI-SDR, noise attenuation, level, and clipping. Compare against a baseline from the same corpus and listen before trusting a number.
 
-The script measures ONNX Runtime FP32. To compare it with Ceva, run `dpdfnet-quality-benchmark` from the build output directory on the same files, with an output directory for each. The arguments are the model, the clean WAV, the noise WAV, the SNR in dB, and the output directory. Use `--ceva2` for DPDFNet2. The report names the backend, and the tool exits with 77 where Ceva is unavailable. On Windows include the OBS runtime's `bin/64bit` directory on `PATH`.
-
-```powershell
-.\build\msvc\Release\dpdfnet-quality-benchmark.exe .\models\dpdfnet8_48khz_hr.onnx clean.wav fan.wav 10 results\fp32
-.\build\msvc\Release\dpdfnet-quality-benchmark.exe --ceva8 clean.wav fan.wav 10 results\ceva
-```
+`--ceva8` and `--ceva2` measure Ceva W7A8 in place of ONNX Runtime FP32. The report names the backend, and the tool exits with 77 where Ceva is unavailable. On Windows include the OBS runtime's `bin/64bit` directory on `PATH`.
 
 ## Models
 

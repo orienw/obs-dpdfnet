@@ -74,6 +74,13 @@ if [ -z "$onnxruntime_version" ]; then
 fi
 
 resources="$staging/obs-dpdfnet.plugin/Contents/Resources"
+# The notes below point at these, and the runtime may not ship without them.
+for notice in ONNXRuntime-LICENSE.txt ThirdPartyNotices.txt; do
+  if [ ! -f "$resources/$notice" ]; then
+    echo "$build_dir does not bundle ONNX Runtime's $notice" >&2
+    exit 1
+  fi
+done
 binary_license="The plugin source is GPL-2.0-or-later. See Contents/Resources/LICENSE."
 if [ -f "$resources/LICENSES/GPL-3.0.txt" ]; then
   binary_license="The combined plugin is distributed under GPLv3. See Contents/Resources/LICENSES/GPL-3.0.txt.

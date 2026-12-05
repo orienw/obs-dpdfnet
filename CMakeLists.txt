@@ -36,6 +36,10 @@ if(APPLE)
   # OBS loads a macOS plugin as a bundle.
   set(default_plugin_destination "obs-dpdfnet.plugin/Contents/MacOS")
   set(default_data_destination "obs-dpdfnet.plugin/Contents/Resources")
+elseif(WIN32)
+  # A plugin folder for %ProgramData%\obs-studio\plugins.
+  set(default_plugin_destination "obs-dpdfnet/bin/64bit")
+  set(default_data_destination "obs-dpdfnet/data")
 else()
   set(default_plugin_destination "obs-plugins/64bit")
   set(default_data_destination "data/obs-plugins/obs-dpdfnet")
@@ -52,13 +56,14 @@ find_package(libobs CONFIG REQUIRED)
 find_package(ONNXRuntime REQUIRED)
 find_package(Threads REQUIRED)
 
-# The plugin links and ships these. On Linux and macOS the bundled ONNX Runtime
-# gets a private name: the dynamic loader shares libraries by soname, or on
-# macOS by install name, across all plugins, so another ONNX-based plugin's
-# ONNX Runtime would otherwise replace ours, or ours theirs, whichever loads
-# first.
+# The plugin links and ships these. The bundled ONNX Runtime gets a private
+# name: the dynamic loader shares libraries by soname, on macOS by install
+# name, and on Windows by file name, across all plugins, so another ONNX-based
+# plugin's ONNX Runtime would otherwise replace ours, or ours theirs, whichever
+# loads first.
 set(DPDFNET_ONNXRUNTIME_TARGET ONNXRuntime::ONNXRuntime)
 set(DPDFNET_PLUGIN_RUNTIME_DEPENDENCIES ${ONNXRUNTIME_RUNTIME_DEPENDENCIES})
+set(stock_onnxruntime "${ONNXRUNTIME_LIBRARY}")
 set(private_onnxruntime)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND DPDFNET_INSTALL_RUNTIME_DEPENDENCIES)
   find_program(DPDFNET_PATCHELF patchelf)
@@ -85,16 +90,49 @@ elseif(APPLE AND DPDFNET_INSTALL_RUNTIME_DEPENDENCIES)
     COMMAND "${CMAKE_INSTALL_NAME_TOOL}" -id "${private_onnxruntime_soname}"
       "${private_onnxruntime}"
     COMMAND "${DPDFNET_CODESIGN}" --force --sign - "${private_onnxruntime}")
+elseif(WIN32 AND DPDFNET_INSTALL_RUNTIME_DEPENDENCIES)
+  set(stock_onnxruntime "${ONNXRUNTIME_RUNTIME_LIBRARY}")
+  set(private_onnxruntime
+    "${CMAKE_BINARY_DIR}/onnxruntime-private/onnxruntime_dpdfnet.dll")
+  # Windows binds a DLL by file name, so a copy under the private name is
+  # enough, with an import library that names it.
+  set(private_onnxruntime_import
+    "${CMAKE_BINARY_DIR}/onnxruntime-private/onnxruntime_dpdfnet.lib")
+  include(cmake/windows/import-library.cmake)
+  dpdfnet_import_library("${stock_onnxruntime}" onnxruntime_dpdfnet.dll
+    "${private_onnxruntime_import}")
+endif()
+if(WIN32)
+  # The Windows runtime reports telemetry through ETW, which the plugin turns
+  # off. The macOS and Linux runtimes upload it to Microsoft, and the plugin's
+  # opt-out for that is not applied on Windows. Refuse a Windows runtime that
+  # carries the uploader until it is.
+  file(READ "${ONNXRUNTIME_RUNTIME_LIBRARY}" runtime_bytes HEX)
+  foreach(marker IN ITEMS ORT_DISABLE_TELEMETRY events.data.microsoft.com)
+    string(HEX "${marker}" narrow)
+    string(REGEX REPLACE "(..)" "\\100" wide "${narrow}")
+    foreach(bytes IN ITEMS ${narrow} ${wide})
+      string(FIND "${runtime_bytes}" "${bytes}" found)
+      if(NOT found EQUAL -1)
+        message(FATAL_ERROR "${ONNXRUNTIME_RUNTIME_LIBRARY} contains "
+          "Microsoft's telemetry uploader ('${marker}'). Extend "
+          "DpdfnetModel::disable_telemetry() to Windows before using it.")
+      endif()
+    endforeach()
+  endforeach()
+  unset(runtime_bytes)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${ONNXRUNTIME_RUNTIME_LIBRARY}")
 endif()
 if(private_onnxruntime)
   # Made at build time from the stock library, so replacing ONNX Runtime in
   # place refreshes the private copy instead of linking a stale one.
   add_custom_command(
     OUTPUT "${private_onnxruntime}"
-    COMMAND "${CMAKE_COMMAND}" -E copy "${ONNXRUNTIME_LIBRARY}"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${stock_onnxruntime}"
       "${private_onnxruntime}"
     ${rename_private_onnxruntime}
-    DEPENDS "${ONNXRUNTIME_LIBRARY}"
+    DEPENDS "${stock_onnxruntime}"
     VERBATIM
   )
   add_custom_target(dpdfnet-private-onnxruntime
@@ -103,6 +141,7 @@ if(private_onnxruntime)
   set_target_properties(ONNXRuntime::Private PROPERTIES
     IMPORTED_LOCATION "${private_onnxruntime}"
     IMPORTED_SONAME "${private_onnxruntime_soname}"
+    IMPORTED_IMPLIB "${private_onnxruntime_import}"
     INTERFACE_INCLUDE_DIRECTORIES "${ONNXRUNTIME_INCLUDE_DIR}"
   )
   set(DPDFNET_ONNXRUNTIME_TARGET ONNXRuntime::Private)
@@ -121,7 +160,6 @@ if(DPDFNET_FETCH_KISSFFT)
   set(KISSFFT_STATIC ON CACHE BOOL "" FORCE)
   set(KISSFFT_TEST OFF CACHE BOOL "" FORCE)
   set(KISSFFT_TOOLS OFF CACHE BOOL "" FORCE)
-  # The same archive and hash scripts/build-windows-msvc.ps1 pins.
   FetchContent_Declare(
     kissfft
     URL https://github.com/mborgerding/kissfft/archive/refs/tags/131.1.0.zip
@@ -373,6 +411,10 @@ if(DPDFNET_BUILD_TESTS)
   endif()
   dpdfnet_copy_runtime_dependencies(dpdfnet-reference-check)
 
+  add_test(NAME model-manifest COMMAND "${CMAKE_COMMAND}"
+    "-DMODELS=${CMAKE_CURRENT_SOURCE_DIR}/models"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/model-manifest-test.cmake"
+  )
   add_test(NAME model-contract COMMAND dpdfnet-model-contract-test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/model-contract"
     "${CMAKE_CURRENT_SOURCE_DIR}/models/dpdfnet8_48khz_hr.onnx"
@@ -418,6 +460,13 @@ if(DPDFNET_BUILD_TESTS)
      NOT IS_ABSOLUTE "${DPDFNET_DATA_DESTINATION}")
     add_executable(dpdfnet-module-test tests/module-test.cpp)
     target_link_libraries(dpdfnet-module-test PRIVATE OBS::libobs)
+    if(WIN32)
+      # Windows looks for a DLL's dependencies beside the program first. In a
+      # directory of its own, the test can find the plugin's runtime only
+      # where the install put it.
+      set_target_properties(dpdfnet-module-test PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/module-test")
+    endif()
     if(DPDFNET_PLATFORM_COMPILE_DEFINITIONS)
       target_compile_definitions(dpdfnet-module-test PRIVATE
         ${DPDFNET_PLATFORM_COMPILE_DEFINITIONS}
@@ -445,7 +494,7 @@ if(DPDFNET_BUILD_TESTS)
     list(APPEND dpdfnet_test_names installed-module)
 
     # The macOS and Linux runtimes upload telemetry unless told not to. The
-    # Windows one does not, which scripts/build-windows-msvc.ps1 checks.
+    # Windows one does not, which the configure step checks above.
     if(NOT WIN32)
       add_test(NAME telemetry-off COMMAND "${CMAKE_COMMAND}"
         "-DMODULE_TEST=$<TARGET_FILE:dpdfnet-module-test>"
@@ -579,18 +628,7 @@ if(TARGET dpdfnet-ceva)
   install(FILES LICENSES/GPL-3.0.txt DESTINATION "${DPDFNET_DATA_DESTINATION}/LICENSES")
 endif()
 
-# On Windows this ships ONNX Runtime under its stock name. Unlike the
-# PowerShell release path, it does not rename onnxruntime.dll, so a
-# CMake-installed plugin can collide with another ONNX-based OBS plugin's
-# onnxruntime.dll in the shared obs-plugins/64bit directory. Fine for isolated
-# dev builds, not for shipping. Linux and macOS install the private copy made
-# above.
 if(DPDFNET_INSTALL_RUNTIME_DEPENDENCIES)
-  if(WIN32)
-    message(WARNING "This install ships onnxruntime.dll under its stock name, "
-      "so it can clash with another ONNX-based OBS plugin. Build releases with "
-      "scripts/build-windows-msvc.ps1, which gives it a private name.")
-  endif()
   set(runtime_destination "${DPDFNET_PLUGIN_DESTINATION}")
   if(APPLE)
     # A bundle keeps its libraries in Contents/Frameworks.
