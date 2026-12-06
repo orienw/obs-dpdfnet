@@ -57,11 +57,10 @@ Not part of the plugin.
   - Source: `https://github.com/simd-everywhere/simde`
   - License text: `LICENSES/MIT-SIMDe.txt`
 
-The direct MSVC build copies ONNX Runtime as `onnxruntime_dpdfnet.dll` to avoid
+The Windows plugin uses ONNX Runtime as `onnxruntime_dpdfnet.dll` to avoid
 colliding with older `onnxruntime.dll` copies that may be present elsewhere on a
 Windows system.
 
-Every install that bundles ONNX Runtime also carries its `LICENSE`, as
-`ONNXRuntime-LICENSE.txt`, and its `ThirdPartyNotices.txt` in the plugin's data
-folder: the Windows installer and release zip require both, and a CMake install
-copies them from the ONNX Runtime package and warns if they are missing.
+Both release zips include ONNX Runtime's `LICENSE` as `ONNXRuntime-LICENSE.txt`
+and its `ThirdPartyNotices.txt` in the plugin's data folder. CMake copies these
+files from the ONNX Runtime package and warns if they are missing.
