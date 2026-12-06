@@ -112,8 +112,12 @@ jobs:
           }
           Expand-Archive "build/$archive.zip" build
           $cc = (Resolve-Path "build/$archive/bin/x86_64-w64-mingw32-clang.exe").Path
-          $env:PATH = "$(Split-Path $cc);$env:PATH"
-          cmake -S cmake/ceva -B build/ceva -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_C_COMPILER=$cc"
+          $llvmBin = Split-Path $cc
+          $env:PATH = "$llvmBin;$env:PATH"
+          "LLVM_MINGW_BIN=$llvmBin" | Out-File $env:GITHUB_ENV -Append
+          cmake -S cmake/ceva -B build/ceva -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_C_COMPILER=$cc" `
+            "-DCMAKE_C_FLAGS=-g -gcodeview" `
+            "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-s,--pdb=obs-dpdfnet-ceva.pdb,--Xlink=/pdbaltpath:obs-dpdfnet-ceva.pdb"
           if ($LASTEXITCODE -ne 0) { throw "Could not configure the Ceva DLL" }
           cmake --build build/ceva
           if ($LASTEXITCODE -ne 0) { throw "Could not build the Ceva DLL" }
@@ -261,8 +265,38 @@ jobs:
           ./build/module-test/Release/dpdfnet-module-test.exe `
             (Join-Path $plugin "bin\64bit\obs-dpdfnet.dll") (Join-Path $plugin "data")
           if ($LASTEXITCODE -ne 0) { throw "The plugin in the zip did not load" }
-          # The Ceva source the DLL was built from, for the release page.
           $version = (Get-Content -Raw VERSION).Trim()
+          # Resolve an export from each shipped DLL to a source line using its PDB.
+          $pdbs = @("build/Release/obs-dpdfnet.pdb", "build/ceva/obs-dpdfnet-ceva.pdb")
+          Copy-Item -LiteralPath $pdbs -Destination (Join-Path $plugin "bin/64bit")
+          $readobj = Join-Path $env:LLVM_MINGW_BIN 'llvm-readobj.exe'
+          $symbolizer = Join-Path $env:LLVM_MINGW_BIN 'llvm-symbolizer.exe'
+          foreach ($export in @(
+            @("obs-dpdfnet", "obs_module_load", "plugin-main.cpp"),
+            @("obs-dpdfnet-ceva", "dpdfnet_process", "runtime.c")
+          )) {
+            $module, $symbol, $sourceFile = $export
+            $dll = Join-Path $plugin "bin/64bit/$module.dll"
+            $headers = (& $readobj --file-headers --sections --coff-exports --coff-debug-directory $dll) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or $headers -notmatch "(?m)^\s*PDBFileName: $([regex]::Escape($module))\.pdb\s*$") {
+              throw "Expected a PDB filename without a build path in $dll"
+            }
+            if ($headers -match '(?m)^\s*Name: \.debug_info\b') {
+              throw "Embedded DWARF would take precedence over the PDB in $dll"
+            }
+            $entry = [regex]::Match($headers, "(?m)^\s*Name: $symbol\r?\n\s*RVA: (0x[0-9a-fA-F]+)\s*$")
+            if (!$entry.Success) {
+              throw "Missing export $symbol in $dll"
+            }
+            $address = $entry.Groups[1].Value
+            $location = & $symbolizer --relative-address "--obj=$dll" $address
+            if ($LASTEXITCODE -ne 0 -or !($location -match "$([regex]::Escape($sourceFile)):[1-9]\d*")) {
+              throw "Could not resolve $symbol to a source line in $sourceFile"
+            }
+          }
+          Compress-Archive -LiteralPath $pdbs `
+            -DestinationPath "build/obs-dpdfnet-$version-windows-x64-symbols.zip"
+          # The Ceva source the DLL was built from, for the release page.
           Copy-Item -LiteralPath build/ceva/source-archive/ceva-source.tar.gz `
             -Destination "build/obs-dpdfnet-$version-ceva-source.tar.gz"
 
@@ -275,6 +309,14 @@ jobs:
           path: |
             build/obs-dpdfnet-*-windows-x64.zip
             build/obs-dpdfnet-*-ceva-source.tar.gz
+
+      - name: Upload tagged symbols
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-symbols-release
+          if-no-files-found: error
+          path: build/obs-dpdfnet-*-windows-x64-symbols.zip
 
   # The macOS zip for a release tag, built and tested by the macOS workflow.
   macos:
@@ -325,4 +367,6 @@ jobs:
             --draft "${prerelease[@]}" \
             --title "$version" \
             --notes "" \
-            "$zip" "$mac_zip" "build/obs-dpdfnet-$version-ceva-source.tar.gz"
+            "$zip" "$mac_zip" "build/obs-dpdfnet-$version-ceva-source.tar.gz" \
+            "build/obs-dpdfnet-$version-windows-x64-symbols.zip" \
+            "build/obs-dpdfnet-$version-macos-arm64-symbols.tar.gz"

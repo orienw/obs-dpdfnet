@@ -226,6 +226,14 @@ target_link_libraries(obs-dpdfnet PRIVATE
   Threads::Threads
   ${DPDFNET_KISSFFT_TARGET}
 )
+if(MSVC)
+  target_compile_options(obs-dpdfnet PRIVATE "$<$<CONFIG:Release>:/Z7>")
+  if(DPDFNET_FETCH_KISSFFT)
+    target_compile_options(kissfft PRIVATE "$<$<CONFIG:Release>:/Z7>")
+  endif()
+  target_link_options(obs-dpdfnet PRIVATE
+    "$<$<CONFIG:Release>:/DEBUG:FULL;/PDBALTPATH:obs-dpdfnet.pdb;/INCREMENTAL:NO;/OPT:REF;/OPT:ICF>")
+endif()
 if(TARGET dpdfnet-private-onnxruntime)
   add_dependencies(obs-dpdfnet dpdfnet-private-onnxruntime)
 endif()
@@ -662,11 +670,19 @@ if(APPLE)
   # cover its resources fails verification. Sign the installed bundle as a
   # whole, ad hoc.
   find_program(DPDFNET_CODESIGN codesign REQUIRED)
-  cmake_path(GET bundle_contents PARENT_PATH bundle)
-  if(NOT IS_ABSOLUTE "${bundle}")
-    set(bundle "\${CMAKE_INSTALL_PREFIX}/${bundle}")
+  set(binary_dir "${DPDFNET_PLUGIN_DESTINATION}")
+  if(NOT IS_ABSOLUTE "${binary_dir}")
+    set(binary_dir "\${CMAKE_INSTALL_PREFIX}/${binary_dir}")
   endif()
-  install(CODE "execute_process(
+  cmake_path(GET binary_dir PARENT_PATH installed_contents)
+  cmake_path(GET installed_contents PARENT_PATH bundle)
+  # dsymutil reads the build binary. Remove its debug map from the installed
+  # Release copy before signing, leaving local symbols available to crash reports.
+  install(CODE "if(CMAKE_INSTALL_CONFIG_NAME STREQUAL \"Release\")
+    execute_process(COMMAND \"${CMAKE_STRIP}\" -S
+      \"\$ENV{DESTDIR}${binary_dir}/$<TARGET_FILE_NAME:obs-dpdfnet>\" COMMAND_ERROR_IS_FATAL ANY)
+  endif()
+  execute_process(
     COMMAND \"${DPDFNET_CODESIGN}\" --force --sign - \"\$ENV{DESTDIR}${bundle}\"
     COMMAND_ERROR_IS_FATAL ANY)")
 endif()
