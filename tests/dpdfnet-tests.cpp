@@ -1729,6 +1729,198 @@ void test_resampled_model_replacement(const std::string &quality_model,
           "resampled model replacement comparison saw no audio");
 }
 
+void test_model_handoff(const std::filesystem::path &fixtures) {
+  const auto silence = (fixtures / "valid_delayed_silence.onnx").string();
+  const auto invert = (fixtures / "valid_delayed_negation.onnx").string();
+  const auto identity = (fixtures / "valid_delayed_identity.onnx").string();
+  auto processor = make_processor(silence);
+  const auto *original = processor.model();
+  std::array<float, 480> input;
+  input.fill(0.1f);
+  const double floor = dpdfnet_db_to_amp(-24);
+  for (int hop = 0; hop < 115; ++hop) {
+    if (hop == 35 || hop == 64)
+      processor.replace_model(prepare_dpdfnet_model(invert));
+    if (hop == 38) {
+      processor.replace_model(prepare_dpdfnet_model(silence));
+      require(processor.model() == original,
+              "reselection lost the live model state");
+      require(processor.take_retired_model() != nullptr,
+              "unused replacement was retained");
+    }
+    if (hop == 60)
+      processor.replace_model(prepare_dpdfnet_model(identity));
+    DpdfnetAudioPacket packet;
+    packet.frames = 480;
+    packet.timestamp = NS_PER_SECOND + hop * 10'000'000ULL;
+    packet.data[0] = input.data();
+    const auto result = processor.process(packet);
+    if (hop < 5)
+      continue;
+    require(result.disposition == DpdfnetDisposition::Processed &&
+                result.frames == 480 &&
+                result.timestamp == packet.timestamp - 50'000'000 &&
+                result.processed_hops == 1 && result.inference_hops == 1,
+            "handoff interrupted the timeline or ran an extra inference");
+    if (hop >= 60) {
+      double gain = 1.0;
+      if (hop < 69)
+        gain = std::pow(floor, (69 - hop) / 10.0);
+      else if (hop >= 73)
+        gain = 2 * std::pow(floor, std::min(20, hop - 72) / 20.0) - 1;
+      require(std::abs(result.data[0][479] / input[479] - gain) < 1e-4,
+              "wrong suppression depth at handoff hop " + std::to_string(hop));
+      auto retired = processor.take_retired_model();
+      require(result.previous_model_hops == (hop < 69 ? 1u : 0u) &&
+                  (hop == 69 ? retired.get() == original : !retired),
+              "live model retired at the wrong hop");
+    }
+  }
+}
+
+void test_paused_model_reselection(const std::filesystem::path &fixtures) {
+  const auto path = (fixtures / "valid_delayed_negation.onnx").string();
+  auto switched = make_processor(path);
+  auto retried = make_processor(path);
+  std::array<float, 480> input;
+  for (int hop = 0; hop < 90; ++hop) {
+    if (hop == 30) {
+      switched.disable_for_realtime_overload("test overload");
+      retried.disable_for_realtime_overload("test overload");
+    }
+    if (hop == 55) {
+      const auto *stopped = switched.model();
+      auto old = switched.replace_model(prepare_dpdfnet_model(
+          (fixtures / "valid_delayed_identity.onnx").string()));
+      require(old.model.get() == stopped, "switch retained the stopped model");
+      switched.replace_model(prepare_dpdfnet_model(path));
+      require(retried.resume_after_overload(), "reference did not resume");
+    }
+    input.fill(hop < 40 ? 0.02f : -0.12f);
+    DpdfnetAudioPacket packet;
+    packet.frames = 480;
+    packet.timestamp = NS_PER_SECOND + hop * 10'000'000ULL;
+    packet.data[0] = input.data();
+    const auto output = switched.process(packet);
+    const auto reference = retried.process(packet);
+    require(output.inference_hops == reference.inference_hops,
+            "reselection ran the wrong number of inferences");
+    compare_results(output, reference);
+  }
+}
+
+void test_cold_handoff_cadence(const std::filesystem::path &fixtures) {
+  auto processor = make_processor(
+      (fixtures / "valid_delayed_identity.onnx").string(), 48000, 2);
+  for (int hop = 0; hop < 50; ++hop) {
+    if (hop == 20)
+      processor.reset_state();
+    if (hop == 35) {
+      DpdfnetControls controls;
+      controls.input_channel = 1;
+      processor.set_controls(controls);
+    }
+    DpdfnetAudioPacket packet;
+    packet.frames = 480;
+    packet.timestamp = NS_PER_SECOND + hop * 10'000'000ULL;
+    const auto result = processor.process(packet);
+    if (hop >= 5)
+      require(result.disposition == DpdfnetDisposition::Processed &&
+                  result.frames == packet.frames &&
+                  result.timestamp == packet.timestamp - 50'000'000,
+              "cold change broke the 10 ms packet cadence");
+  }
+}
+
+void test_cold_handoff(const std::filesystem::path &fixtures, uint32_t rate,
+                       bool bypass) {
+  const auto path = [&](const char *name) {
+    return (fixtures / name).string();
+  };
+  auto processor = make_processor(path("valid_delayed_identity.onnx"), rate, 2);
+  DpdfnetControls controls;
+  controls.bypass = bypass;
+  processor.set_controls(controls);
+  const auto fresh_resamplers = [&] {
+    const auto *model = processor.model();
+    processor.replace_resamplers(prepare_dpdfnet_resamplers(
+        rate, model->sample_rate(), model->hop_size()));
+  };
+  const auto replace = [&](const char *name) {
+    auto bundle = prepare_dpdfnet_model(path(name));
+    auto resamplers = prepare_dpdfnet_resamplers(
+        rate, bundle.model->sample_rate(), bundle.model->hop_size());
+    prefill_dpdfnet_model_bundle(bundle, 2, resamplers.prefill_frames());
+    processor.replace_model(std::move(bundle));
+    processor.replace_resamplers(std::move(resamplers), false);
+  };
+  const auto marker = [](int ch, int64_t frame) {
+    return frame < 0 ? 0.0f
+                     : (ch ? -1.0f : 1.0f) *
+                           static_cast<float>(frame % 1009 + 1) / 4096.0f;
+  };
+  constexpr uint32_t sizes[] = {137, 511, 8192, 1, 439, 1024};
+  int64_t sent = 0, next = 0, silence_until = 0;
+  bool heard = false, heard_after_switch = false;
+  for (size_t n = 0; n < 130; ++n) {
+    if (n == 18 || n == 19 || n == 37 || n == 54 || n == 75) {
+      silence_until = sent;
+      if (n == 18 || n == 19) {
+        processor.reset_state();
+        fresh_resamplers();
+      } else if (n == 37) {
+        controls.input_channel = 1;
+        processor.set_controls(controls);
+        fresh_resamplers();
+      } else {
+        // The 8 kHz model retains more than one full-size OBS packet.
+        replace(n == 54 ? "valid_extreme_capacity.onnx"
+                        : "valid_delayed_identity.onnx");
+      }
+    }
+    DpdfnetAudioPacket packet;
+    packet.frames = sizes[n % std::size(sizes)];
+    packet.timestamp = NS_PER_SECOND + sent * NS_PER_SECOND / rate;
+    std::array<std::vector<float>, 2> input;
+    for (int ch = 0; ch < 2; ++ch) {
+      input[ch].resize(packet.frames);
+      for (uint32_t i = 0; i < packet.frames; ++i)
+        input[ch][i] = marker(ch, sent + i);
+      packet.data[ch] = input[ch].data();
+    }
+    sent += packet.frames;
+    const auto result = processor.process(packet);
+    require(result.disposition != DpdfnetDisposition::Passthrough &&
+                result.event == DpdfnetEvent::None,
+            "cold handoff failed open");
+    if (!result.frames)
+      continue;
+    const int64_t first = std::llround((static_cast<int64_t>(result.timestamp) -
+                                        static_cast<int64_t>(NS_PER_SECOND)) *
+                                       (rate / 1e9));
+    require(!heard || first == next,
+            "cold handoff lost or repeated capture timestamps");
+    heard = true;
+    next = first + result.frames;
+    require(result.frames <= DPDFNET_MAX_REALTIME_PACKET_FRAMES,
+            "oversized boundary output");
+    for (uint32_t i = 0; i < result.frames; ++i) {
+      for (int ch = 0; ch < 2; ++ch) {
+        if (bypass)
+          require(result.data[ch][i] == marker(ch, first + i),
+                  "cold handoff changed bypass audio");
+        else if (silence_until && first + i < silence_until)
+          require(result.data[ch][i] == 0,
+                  "cold handoff leaked discarded audio");
+        else if (n > 90 && result.data[ch][i] < -0.02f)
+          heard_after_switch = true;
+      }
+    }
+  }
+  require(sent - next < rate / 10 && (bypass || heard_after_switch),
+          "cold handoff did not reach live audio on the selected channel");
+}
+
 std::vector<float> make_signal(size_t frames, int kind) {
   std::vector<float> signal(frames, 0.0f);
   std::mt19937 rng(1234 + kind);
@@ -2408,6 +2600,20 @@ int main(int argc, char **argv) {
            passed;
   passed = run_test("bypass keeps the model warm",
                     [&] { test_bypass_keeps_model_warm(low_cpu_model); }) &&
+           passed;
+  passed = run_test("model switch fade and ownership",
+                    [&] { test_model_handoff(fixtures); }) &&
+           passed;
+  passed = run_test("model reselection after overload",
+                    [&] { test_paused_model_reselection(fixtures); }) &&
+           passed;
+  passed = run_test("continuous cold starts",
+                    [&] {
+                      test_cold_handoff_cadence(fixtures);
+                      for (auto rate : {44100u, 48000u, 96000u})
+                        for (bool bypass : {false, true})
+                          test_cold_handoff(fixtures, rate, bypass);
+                    }) &&
            passed;
   passed = run_test("variable packets and aligned bypass",
                     [&] { test_variable_packets_and_bypass(quality_model); }) &&

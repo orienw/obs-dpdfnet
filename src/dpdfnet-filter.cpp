@@ -62,6 +62,18 @@ std::string module_file(const char *relative_path) {
 std::string quality_model_path() { return module_file(QUALITY_MODEL_FILE); }
 std::string low_cpu_model_path() { return module_file(LOW_CPU_MODEL_FILE); }
 
+const char *fast_mode_status(const std::string &selection, bool enabled) {
+  if (selection == DPDFNET_MODEL_CUSTOM)
+    return "unavailable for custom models";
+  if (dpdfnet_ceva_available())
+    return enabled ? "on" : "off";
+#ifdef DPDFNET_HAVE_CEVA
+  return "unavailable on this CPU";
+#else
+  return "unavailable in this build";
+#endif
+}
+
 std::string migrate_model_selection(obs_data_t *settings) {
   const bool has_selection =
       obs_data_has_user_value(settings, SETTING_MODEL_SELECTION);
@@ -146,9 +158,9 @@ struct TimingSnapshot {
 
 class CallbackTimings {
 public:
-  void record(uint64_t lock_wait_ns, uint64_t process_ns, uint64_t total_ns,
-              uint64_t deadline_ns, size_t processed_hops,
-              uint64_t realtime_processing_ns, uint64_t realtime_budget_ns) {
+  void record_callback(uint64_t lock_wait_ns, uint64_t process_ns,
+                       uint64_t total_ns, uint64_t deadline_ns,
+                       size_t processed_hops) {
     lock_wait_.record(lock_wait_ns);
     process_.record(process_ns);
     total_.record(total_ns);
@@ -156,6 +168,10 @@ public:
     process_by_hops_[hop_bucket].record(process_ns);
     if (deadline_ns && total_ns > deadline_ns)
       ++missed_deadlines_;
+  }
+
+  void record_load(uint64_t realtime_processing_ns,
+                   uint64_t realtime_budget_ns) {
     if (realtime_budget_ns) {
       window_processing_ns_ += realtime_processing_ns;
       window_budget_ns_ += realtime_budget_ns;
@@ -275,8 +291,8 @@ public:
 
     const std::string selection = migrate_model_selection(settings);
     const std::string requested_path = selected_model_path(settings, selection);
-    const auto backend = dpdfnet_select_backend(
-        selection, obs_data_get_bool(settings, SETTING_FAST_MODE));
+    const bool fast_mode = obs_data_get_bool(settings, SETTING_FAST_MODE);
+    const auto backend = dpdfnet_select_backend(selection, fast_mode);
     const int input_channel =
         static_cast<int>(obs_data_get_int(settings, SETTING_INPUT_CHANNEL));
     DpdfnetControls controls;
@@ -345,11 +361,14 @@ public:
     const char *target_backend =
         target_model ? target_model->backend_name() : "";
     const bool replacing_model = static_cast<bool>(new_model.model);
+    const bool same_geometry =
+        target_model && before.matches_geometry(*target_model);
     const bool want_resamplers =
         target_rate > 0 && obs_rate != static_cast<uint32_t>(target_rate);
     const bool fresh_resamplers =
         want_resamplers &&
-        (replacing_model || channel_boundary || format_boundary ||
+        ((replacing_model && !same_geometry) || channel_boundary ||
+         format_boundary ||
          !processor_resampler_matches(obs_rate, target_rate));
 
     DpdfnetResamplers new_resamplers;
@@ -413,21 +432,26 @@ public:
     std::string discarded_resampler_error;
 
     DpdfnetModelBundle old_model;
+    std::unique_ptr<DpdfnetInference> retired_model;
     DpdfnetResamplers old_resamplers;
+    DpdfnetBoundaryStorage boundary_storage;
     bool model_loaded = false;
     bool model_failed = false;
     const char *active_path_after_failure = nullptr;
     DpdfnetProcessorState after;
     {
-      std::lock_guard<std::mutex> lock(mutex_);
+      std::unique_lock<std::mutex> lock(mutex_);
+      if (channel_boundary || (new_model.model && !same_geometry))
+        prepare_boundary_storage(lock, boundary_storage);
+      const auto *previous = processor_.processing_model();
       processor_.set_format(obs_rate, obs_channels);
+      controls_ = controls;
+      processor_.set_controls(controls_, &boundary_storage);
 
       if (replacing_model && new_model.model) {
-        old_model = processor_.replace_model(std::move(new_model));
+        old_model =
+            processor_.replace_model(std::move(new_model), &boundary_storage);
         model_loaded = true;
-        overload_retries_.reset();
-        realtime_guard_.set_probe(false);
-        probe_audio_ns_ = 0;
         active_model_path_.swap(prepared_active_path);
         have_failed_model_path_ = false;
         failed_model_path_.swap(discarded_failed_path);
@@ -446,10 +470,10 @@ public:
       }
 
       if (model_loaded) {
-        if (want_resamplers) {
-          old_resamplers =
-              processor_.replace_resamplers(std::move(new_resamplers), false);
-        } else {
+        if (new_resamplers_ready) {
+          old_resamplers = processor_.replace_resamplers(
+              std::move(new_resamplers), same_geometry);
+        } else if (!want_resamplers) {
           old_resamplers = processor_.replace_resamplers({}, false);
         }
         last_resampler_error_.swap(discarded_resampler_error);
@@ -482,13 +506,13 @@ public:
         last_resampler_error_.swap(discarded_resampler_error);
       }
 
-      controls_ = controls;
-      processor_.set_controls(controls_);
       custom_model_selected_ = selection == DPDFNET_MODEL_CUSTOM;
       show_details_ = show_details;
-      if (model_loaded || format_boundary ||
+      const bool engine_changed = previous != processor_.processing_model();
+      if (engine_changed || format_boundary ||
           (fresh_resamplers && !model_activation_failed) || fallback_attempted)
-        reset_timing_epoch();
+        reset_timing_epoch(engine_changed);
+      retired_model = processor_.take_retired_model();
       after = processor_.state();
     }
 
@@ -534,17 +558,18 @@ public:
     // A slider drag updates the settings at every step, so the line is
     // logged at the default level only when a value no slider sets differs
     // from the one last logged there, and for verbose runs otherwise.
-    std::string discrete_settings = selection + '\n' + requested_path + '\n' +
-                                    std::to_string(input_channel) +
-                                    (controls.bypass ? "\nbypass" : "\n");
+    const char *fast_status = fast_mode_status(selection, fast_mode);
+    std::string discrete_settings =
+        selection + '\n' + requested_path + '\n' + fast_status + '\n' +
+        std::to_string(input_channel) + (controls.bypass ? "\nbypass" : "\n");
     const bool beyond_sliders = discrete_settings != logged_settings_;
     logged_settings_.swap(discrete_settings);
     blog(beyond_sliders ? LOG_INFO : LOG_DEBUG,
          "[obs-dpdfnet] settings: model=%s input=%d max_suppression=%.1f dB "
-         "wet=%.0f%% gain=%.2f bypass=%s",
+         "wet=%.0f%% gain=%.2f bypass=%s, Faster processing %s",
          selection.c_str(), input_channel, controls.attenuation_limit_db,
          controls.wet_mix * 100.0, controls.output_gain,
-         controls.bypass ? "true" : "false");
+         controls.bypass ? "true" : "false", fast_status);
   }
 
   struct obs_audio_data *filter_audio(struct obs_audio_data *audio) {
@@ -566,11 +591,10 @@ public:
     const uint64_t lock_start = os_gettime_ns();
     std::unique_lock<std::mutex> lock(mutex_);
     const uint64_t lock_acquired = os_gettime_ns();
+    const auto *previous = processor_.processing_model();
     const DpdfnetProcessorState before = processor_.state();
     const bool format_changed =
         before.sample_rate != obs_rate || before.channels != obs_channels;
-    if (format_changed)
-      reset_timing_epoch();
     processor_.set_format(obs_rate, obs_channels);
     const DpdfnetProcessorState active = processor_.state();
     const bool format_resampler_refresh =
@@ -582,17 +606,31 @@ public:
     const uint64_t processor_started = os_gettime_ns();
     DpdfnetProcessResult result = processor_.process(packet);
     const uint64_t processor_finished = os_gettime_ns();
+    const auto *current = processor_.processing_model();
+    const bool engine_changed = current != previous;
+    if (engine_changed || format_changed)
+      reset_timing_epoch(engine_changed);
+    // A mixed callback starts the new model's budget at its first hop.
+    const bool mixed_models = result.model_handoff_ns != 0;
+    const bool measure_model = current == processor_.model() &&
+                               (!result.previous_model_hops || mixed_models);
+    const size_t old_hops = mixed_models ? result.previous_model_hops : 0;
+    const size_t processed_hops = result.processed_hops - old_hops;
+    const size_t inference_hops = result.inference_hops - old_hops;
     const bool processing_recovered =
         before.consecutive_failures && !processor_.state().consecutive_failures;
-    uint64_t realtime_processing_ns = processor_finished - processor_started;
+    uint64_t realtime_processing_ns =
+        processor_finished -
+        (mixed_models ? result.model_handoff_ns : processor_started);
 #ifdef DPDFNET_FILTER_TEST_HOOKS
-    if (result.processed_hops)
+    if (processed_hops)
       realtime_processing_ns += dpdfnet_test_extra_processing_ns.load();
 #endif
     uint64_t realtime_budget_ns = 0;
     const bool active_processing_result =
         result.disposition != DpdfnetDisposition::Passthrough;
-    const bool guard_observed = timing_eligible && active_processing_result;
+    const bool guard_observed =
+        measure_model && timing_eligible && active_processing_result;
     uint64_t overload_retry_delay_ns = 0;
     // A processor event replaced by an overload trip is still logged.
     DpdfnetEvent displaced_event = DpdfnetEvent::None;
@@ -600,7 +638,7 @@ public:
 
     if (guard_observed) {
       const DpdfnetRealtimeObservation observation =
-          realtime_guard_.observe(realtime_processing_ns, result.processed_hops,
+          realtime_guard_.observe(realtime_processing_ns, processed_hops,
                                   active.hop_size, active.model_rate);
       realtime_budget_ns = observation.budget_ns;
       if (observation.tripped) {
@@ -631,12 +669,12 @@ public:
     // Inference the guard did not observe, during a pause's fade-out or in a
     // callback that failed, still counts toward timing and load.
     const bool unobserved_inference =
-        !guard_observed && result.inference_hops > 0;
+        measure_model && !guard_observed && inference_hops > 0;
     if (unobserved_inference) {
       // A hop whose inference failed was attempted but not processed.
       realtime_budget_ns = DpdfnetRealtimeBudgetGuard::audio_budget_ns(
-          std::max(result.processed_hops, result.inference_hops),
-          active.hop_size, active.model_rate);
+          std::max(processed_hops, inference_hops), active.hop_size,
+          active.model_rate);
     }
 
     struct obs_audio_data *output = audio;
@@ -658,11 +696,14 @@ public:
         static_cast<uint64_t>(static_cast<double>(audio->frames) /
                               static_cast<double>(obs_rate) * 1e9);
     if (guard_observed || unobserved_inference) {
-      timings_.record(
-          lock_acquired - lock_start, processing_finished - lock_acquired,
-          processing_finished - callback_start, deadline_ns,
-          result.processed_hops, realtime_processing_ns, realtime_budget_ns);
+      timings_.record_load(realtime_processing_ns, realtime_budget_ns);
+      // Only a whole callback belongs in the callback latency statistics.
+      if (!mixed_models)
+        timings_.record_callback(
+            lock_acquired - lock_start, processing_finished - lock_acquired,
+            processing_finished - callback_start, deadline_ns, processed_hops);
     }
+    const bool retire_model = processor_.has_retired_model();
     lock.unlock();
 
     if (displaced_event != DpdfnetEvent::None) {
@@ -672,7 +713,8 @@ public:
       request_worker(false, displaced, 0);
     }
     request_worker(format_resampler_refresh || result.resampler_refresh_needed,
-                   result, overload_retry_delay_ns, processing_recovered);
+                   result, overload_retry_delay_ns, processing_recovered,
+                   retire_model);
     return output;
   }
 
@@ -692,16 +734,15 @@ public:
       }
 
       DpdfnetResamplers old;
+      DpdfnetBoundaryStorage boundary_storage;
       std::string discarded_failed_path;
       std::string discarded_load_error;
       {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
+        prepare_boundary_storage(lock, boundary_storage);
+        processor_.reset_state(&boundary_storage);
         old = install_fresh_resamplers(fresh, state.resampler_refresh_required);
-        processor_.reset_state();
-        reset_timing_epoch();
-        realtime_guard_.set_probe(false);
-        probe_audio_ns_ = 0;
-        overload_retries_.reset();
+        reset_timing_epoch(true);
         have_failed_model_path_ = false;
         failed_model_path_.swap(discarded_failed_path);
         last_load_error_.swap(discarded_load_error);
@@ -752,10 +793,13 @@ public:
     }
 
     DpdfnetResamplers old;
-    std::lock_guard<std::mutex> lock(mutex_);
-    old = install_fresh_resamplers(fresh, state.resampler_refresh_required);
-    processor_.reset_stream();
-    reset_timing_epoch();
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      const auto *previous = processor_.processing_model();
+      old = install_fresh_resamplers(fresh, state.resampler_refresh_required);
+      processor_.reset_stream();
+      reset_timing_epoch(previous != processor_.processing_model());
+    }
   }
 
   FilterStatus status() const {
@@ -768,9 +812,11 @@ public:
     {
       std::lock_guard<std::mutex> lock(mutex_);
       state = processor_.state();
-      timing = timings_.snapshot();
       model = processor_.model();
-      probe = realtime_guard_.probe();
+      if (model == processor_.processing_model()) {
+        timing = timings_.snapshot();
+        probe = realtime_guard_.probe();
+      }
       retry_attempts = overload_retries_.attempts();
     }
     // Only update() replaces the model, and it holds update_mutex_.
@@ -975,6 +1021,19 @@ public:
   }
 
 private:
+  void prepare_boundary_storage(std::unique_lock<std::mutex> &audio_lock,
+                                DpdfnetBoundaryStorage &spare) {
+    // Audio can arrive while the buffers grow. Recheck the live queue and
+    // channel count under the lock before handing the storage to the processor.
+    auto needed = processor_.boundary_growth();
+    while (!spare.fits(needed)) {
+      audio_lock.unlock();
+      spare.prepare(needed);
+      audio_lock.lock();
+      needed = processor_.boundary_growth();
+    }
+  }
+
   struct CallbackDiagnostic {
     bool pending = false;
     DpdfnetEvent event = DpdfnetEvent::None;
@@ -982,9 +1041,14 @@ private:
     std::array<char, 256> message = {};
   };
 
-  void reset_timing_epoch() {
+  void reset_timing_epoch(bool reset_retries = false) {
     timings_.reset();
     realtime_guard_.reset();
+    if (reset_retries) {
+      overload_retries_.reset();
+      realtime_guard_.set_probe(false);
+      probe_audio_ns_ = 0;
+    }
   }
 
   struct FreshResamplers {
@@ -1031,8 +1095,8 @@ private:
   void request_worker(bool resampler_refresh,
                       const DpdfnetProcessResult &result,
                       uint64_t overload_retry_delay_ns,
-                      bool refresh_status = false) {
-    if (!resampler_refresh && !refresh_status &&
+                      bool refresh_status = false, bool retire_model = false) {
+    if (!resampler_refresh && !refresh_status && !retire_model &&
         result.event == DpdfnetEvent::None)
       return;
 
@@ -1040,6 +1104,7 @@ private:
       std::lock_guard<std::mutex> lock(resampler_request_mutex_);
       resampler_refresh_requested_ |= resampler_refresh;
       status_refresh_requested_ |= refresh_status;
+      model_retirement_requested_ |= retire_model;
       if (result.event != DpdfnetEvent::None) {
         const size_t index = static_cast<size_t>(result.event) - 1;
         if (index < callback_diagnostics_.size()) {
@@ -1120,7 +1185,8 @@ private:
     std::unique_lock<std::mutex> request_lock(resampler_request_mutex_);
     const auto ready = [this] {
       return stop_resampler_worker_ || resampler_refresh_requested_ ||
-             status_refresh_requested_ || callback_diagnostic_pending();
+             status_refresh_requested_ || model_retirement_requested_ ||
+             callback_diagnostic_pending();
     };
     for (;;) {
       if (overload_retry_deadline_ns_) {
@@ -1145,10 +1211,19 @@ private:
       resampler_refresh_requested_ = false;
       const bool refresh_status = status_refresh_requested_;
       status_refresh_requested_ = false;
+      const bool retire_model =
+          std::exchange(model_retirement_requested_, false);
       auto diagnostics = callback_diagnostics_;
       for (auto &diagnostic : callback_diagnostics_)
         diagnostic.pending = false;
       request_lock.unlock();
+      if (retire_model) {
+        std::unique_ptr<DpdfnetInference> retired;
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          retired = processor_.take_retired_model();
+        }
+      }
       bool status_changed =
           refresh_status || refresh_resamplers || retry_overload;
       for (const auto &diagnostic : diagnostics) {
@@ -1209,13 +1284,14 @@ private:
                                  current.model_rate == requested.model_rate &&
                                  current.hop_size == requested.hop_size;
       if (still_current && (fresh.resamplers || !needs_resampling)) {
+        const auto *previous = processor_.processing_model();
         if (needs_resampling)
           old = processor_.replace_resamplers(std::move(fresh.resamplers));
         else
           old = processor_.release_invalid_resamplers();
         last_resampler_error_.swap(discarded_error);
         if (needs_resampling)
-          reset_timing_epoch();
+          reset_timing_epoch(previous != processor_.processing_model());
         applied = true;
       } else if (still_current && !error.empty()) {
         last_resampler_error_.swap(prepared_error);
@@ -1282,6 +1358,7 @@ private:
   std::condition_variable resampler_request_cv_;
   bool resampler_refresh_requested_ = false;
   bool status_refresh_requested_ = false;
+  bool model_retirement_requested_ = false;
   uint64_t overload_retry_deadline_ns_ = 0;
   std::array<CallbackDiagnostic, static_cast<size_t>(DpdfnetEvent::Count) - 1>
       callback_diagnostics_ = {};

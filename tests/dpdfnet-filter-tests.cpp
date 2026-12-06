@@ -46,6 +46,7 @@
 namespace filter_test_instrumentation {
 thread_local bool callback_scope = false;
 std::atomic<uint64_t> callback_allocations{0};
+std::atomic<uint64_t> callback_deallocations{0};
 
 #ifdef DPDFNET_WRAP_C_ALLOCATIONS
 extern "C" {
@@ -101,11 +102,19 @@ void *allocate_aligned(size_t size, size_t alignment) {
 }
 
 void free_aligned(void *memory) noexcept {
+  if (callback_scope && memory)
+    ++callback_deallocations;
 #ifdef _MSC_VER
   _aligned_free(memory);
 #else
   std::free(memory);
 #endif
+}
+
+void free_memory(void *memory) noexcept {
+  if (callback_scope && memory)
+    ++callback_deallocations;
+  std::free(memory);
 }
 #endif
 } // namespace filter_test_instrumentation
@@ -163,15 +172,21 @@ void *operator new[](size_t size, std::align_val_t alignment,
   }
 }
 
-void operator delete(void *memory) noexcept { std::free(memory); }
-void operator delete[](void *memory) noexcept { std::free(memory); }
-void operator delete(void *memory, size_t) noexcept { std::free(memory); }
-void operator delete[](void *memory, size_t) noexcept { std::free(memory); }
+void operator delete(void *memory) noexcept {
+  filter_test_instrumentation::free_memory(memory);
+}
+void operator delete[](void *memory) noexcept { ::operator delete(memory); }
+void operator delete(void *memory, size_t) noexcept {
+  ::operator delete(memory);
+}
+void operator delete[](void *memory, size_t) noexcept {
+  ::operator delete(memory);
+}
 void operator delete(void *memory, const std::nothrow_t &) noexcept {
-  std::free(memory);
+  ::operator delete(memory);
 }
 void operator delete[](void *memory, const std::nothrow_t &) noexcept {
-  std::free(memory);
+  ::operator delete(memory);
 }
 void operator delete(void *memory, std::align_val_t) noexcept {
   filter_test_instrumentation::free_aligned(memory);
@@ -656,7 +671,9 @@ void verify_properties_layout(obs_properties_t *properties,
           "UI-only layout properties leaked into saved settings");
 }
 
-void test_backend_switch(const std::filesystem::path &quality_model) {
+void test_backend_switch(const std::filesystem::path &quality_model,
+                         const LogCapture &logs) {
+  const auto log_start = logs.size();
   ObsData settings;
   dpdfnet_filter_info.get_defaults(settings);
   ObsSource source(
@@ -681,42 +698,184 @@ void test_backend_switch(const std::filesystem::path &quality_model) {
   require(obs_data_get_bool(settings, "fast_mode"),
           "faster processing is not on by default");
   check(available ? "Ceva W7A8" : "ONNX Runtime FP32");
+  const char *unavailable =
+#ifdef DPDFNET_HAVE_CEVA
+      "Faster processing unavailable on this CPU";
+#else
+      "Faster processing unavailable in this build";
+#endif
+  require(logs.contains(available ? "Faster processing on" : unavailable,
+                        log_start),
+          "settings did not log faster processing availability");
   PacketStorage storage;
+  uint64_t input_index = 0;
   for (const char *selection : {DPDFNET_MODEL_LOW_CPU, DPDFNET_MODEL_QUALITY}) {
     obs_data_set_string(settings, "model_selection", selection);
     dpdfnet_filter_info.update(filter.get(), settings);
     check(available ? "Ceva W7A8" : "ONNX Runtime FP32");
     const auto before =
         filter_test_instrumentation::callback_allocations.load();
-    size_t processed = 0;
-    for (int i = 0; i < 60; ++i) {
+    const auto before_free =
+        filter_test_instrumentation::callback_deallocations.load();
+    for (int i = 0; i < 60; ++i, ++input_index) {
+      if (i == 15 || i == 18 || i == 28 || i == 45) {
+        obs_data_set_bool(settings, "fast_mode", i == 18 || i == 45);
+        dpdfnet_filter_info.update(filter.get(), settings);
+      }
       if (i == 20) {
         obs_data_set_double(settings, "wet_mix", 50.0);
         dpdfnet_filter_info.update(filter.get(), settings);
       }
-      auto packet =
-          storage.direct_packet(1'000'000'000 + i * PACKET_DURATION_NS);
-      CallbackScope scope;
-      auto *out = dpdfnet_filter_info.filter_audio(filter.get(), &packet);
-      if (out && out != &packet)
-        ++processed;
+      auto packet = storage.direct_packet(1'000'000'000 +
+                                          input_index * PACKET_DURATION_NS);
+      obs_audio_data *out;
+      {
+        CallbackScope scope;
+        out = dpdfnet_filter_info.filter_audio(filter.get(), &packet);
+      }
+      if (input_index >= 5)
+        require(out && out != &packet && out->frames == PACKET_FRAMES &&
+                    out->timestamp == packet.timestamp - 5 * PACKET_DURATION_NS,
+                "live engine or model switch lost audio");
     }
-    require(processed >= 54,
-            "backend switch produced too little processed audio");
     require(filter_test_instrumentation::callback_allocations.load() == before,
             "bundled backend allocated on the audio callback");
+    require(filter_test_instrumentation::callback_deallocations.load() ==
+                before_free,
+            "model switch freed storage on the audio callback");
   }
   // Same path, explicitly selected as custom. It must load the ONNX file.
   obs_data_set_string(settings, "model_selection", DPDFNET_MODEL_CUSTOM);
   obs_data_set_string(settings, "model_path", quality_model.u8string().c_str());
   dpdfnet_filter_info.update(filter.get(), settings);
   check("ONNX Runtime FP32", true);
+  require(logs.contains("Faster processing unavailable for custom models",
+                        log_start),
+          "settings did not explain the custom model backend");
   obs_data_set_string(settings, "model_selection", DPDFNET_MODEL_QUALITY);
   dpdfnet_filter_info.update(filter.get(), settings);
   check(available ? "Ceva W7A8" : "ONNX Runtime FP32");
   obs_data_set_bool(settings, "fast_mode", false);
   dpdfnet_filter_info.update(filter.get(), settings);
   check("ONNX Runtime FP32");
+  if (available)
+    require(logs.contains("Faster processing off", log_start),
+            "settings did not log the disabled choice");
+
+  // Switch just before overload. The retiring model, including a callback
+  // that runs both engines, must not spend the new model's budget.
+  {
+    ObsProperties props(dpdfnet_filter_info.get_properties(filter.get()));
+    obs_property_t *reset = obs_properties_get(props, "reset_state");
+    require(reset && obs_property_button_clicked(reset, nullptr),
+            "could not reset before testing overload during a switch");
+  }
+  const auto feed = [&](uint32_t hops) {
+    obs_audio_data packet{};
+    packet.frames = hops * PACKET_FRAMES;
+    packet.timestamp = 1'000'000'000 + input_index * PACKET_DURATION_NS;
+    input_index += hops;
+    dpdfnet_filter_info.filter_audio(filter.get(), &packet);
+  };
+  const auto status = [&] {
+    ObsProperties props(dpdfnet_filter_info.get_properties(filter.get()));
+    std::string text =
+        obs_property_description(obs_properties_get(props, "status_summary"));
+    return text + "\n" +
+           obs_property_description(obs_properties_get(props, "status_info"));
+  };
+  const auto require_fresh = [&] {
+    const auto text = status();
+    require(text.rfind("Active\n", 0) == 0 &&
+                text.find("Worst callback") == std::string::npos &&
+                text.find("% processing load") == std::string::npos,
+            "the selected model inherited the old model's overload or timings");
+  };
+  dpdfnet_test_extra_processing_ns = 30'000'000;
+  for (int i = 0; i < 46; ++i)
+    feed(1);
+  obs_data_set_string(settings, "model_selection", DPDFNET_MODEL_LOW_CPU);
+  obs_data_set_bool(settings, "fast_mode", true);
+  dpdfnet_filter_info.update(filter.get(), settings);
+  require_fresh();
+  for (int i = 0; i < 8; ++i)
+    feed(1);
+  require_fresh();
+  dpdfnet_test_extra_processing_ns = 120'000'000;
+  // The first hop is old. The guard and load meter get the three new hops.
+  feed(4);
+  const auto mixed = status();
+  require(mixed.find("% processing load") != std::string::npos &&
+              mixed.find("Worst callback") == std::string::npos,
+          "mixed callback was not measured from the handoff");
+  dpdfnet_test_extra_processing_ns = 30'000'000;
+  feed(1);
+  require(status().find(" of 1 missed the deadline") != std::string::npos,
+          "the first callback running only the new model was not timed");
+  for (int i = 4; i < 49; ++i)
+    feed(1);
+  require(status().rfind("Active\n", 0) == 0,
+          "old overload debt paused the replacement early");
+  feed(1);
+  dpdfnet_test_extra_processing_ns = 0;
+  require(status().rfind("Paused\n", 0) == 0,
+          "the new model did not pause after its own sustained overload");
+}
+
+void test_prepared_cold_changes(const std::filesystem::path &fixtures) {
+  const auto delayed = (fixtures / "valid_delayed_identity.onnx").string();
+  for (int change = 0; change < 3; ++change) {
+    DpdfnetProcessor processor;
+    processor.set_format(48000, 2);
+    processor.replace_model(prepare_dpdfnet_model(delayed));
+    uint64_t sent = 0;
+    auto feed = [&](uint32_t frames) {
+      DpdfnetAudioPacket packet;
+      packet.frames = frames;
+      packet.timestamp = 1'000'000'000 + sent * 1'000'000'000 / 48000;
+      sent += frames;
+      processor.process(packet);
+    };
+    feed(1);
+    processor.reset_state();
+    feed(480);
+    DpdfnetBoundaryStorage spare;
+    spare.prepare(processor.boundary_growth());
+    // Another callback can enlarge the pending tail during preparation.
+    feed(480);
+    require(!spare.fits(processor.boundary_growth()),
+            "cold change did not outgrow its first storage estimate");
+    spare.prepare(processor.boundary_growth());
+
+    DpdfnetModelBundle replacement, retired;
+    if (change == 2)
+      replacement =
+          prepare_dpdfnet_model((fixtures / "valid_identity.onnx").string());
+    DpdfnetControls controls;
+    controls.input_channel = 1;
+    controls.bypass = true;
+    const auto allocations =
+        filter_test_instrumentation::callback_allocations.load();
+    const auto frees =
+        filter_test_instrumentation::callback_deallocations.load();
+    {
+      // These are the settings operations performed under the audio mutex.
+      CallbackScope scope;
+      if (change == 0)
+        processor.reset_state(&spare);
+      else if (change == 1)
+        processor.set_controls(controls, &spare);
+      else
+        retired = processor.replace_model(std::move(replacement), &spare);
+    }
+    require(filter_test_instrumentation::callback_allocations.load() ==
+                    allocations &&
+                filter_test_instrumentation::callback_deallocations.load() ==
+                    frees,
+            "cold change allocated or freed storage inside the audio lock");
+    require(spare.audio[0].size() == DPDFNET_MAX_REALTIME_PACKET_FRAMES + 1,
+            "cold change did not return the displaced storage");
+  }
 }
 
 void test_empty_custom_model_error() {
@@ -1411,10 +1570,18 @@ void test_failed_resampled_channel_switch(
   const auto peak = [&] {
     float maximum = 0.0f;
     size_t processed = 0;
+    const auto allocations =
+        filter_test_instrumentation::callback_allocations.load();
+    const auto frees =
+        filter_test_instrumentation::callback_deallocations.load();
     for (int n = 0; n < 24; ++n) {
       auto input = storage.direct_packet(timestamp);
       timestamp += uint64_t{PACKET_FRAMES} * 1'000'000'000 / rate;
-      auto *output = dpdfnet_filter_info.filter_audio(filter.get(), &input);
+      obs_audio_data *output;
+      {
+        CallbackScope scope;
+        output = dpdfnet_filter_info.filter_audio(filter.get(), &input);
+      }
       if (!output)
         continue;
       require(output != &input,
@@ -1424,6 +1591,12 @@ void test_failed_resampled_channel_switch(
         maximum = std::max(maximum, std::abs(samples[i]));
       processed += output->frames;
     }
+    require(filter_test_instrumentation::callback_allocations.load() ==
+                    allocations &&
+                filter_test_instrumentation::callback_deallocations.load() ==
+                    frees,
+            "resampled channel switch allocated or freed storage on the audio "
+            "callback");
     require(processed >= 10 * PACKET_FRAMES, "too little resampled audio");
     return maximum;
   };
@@ -1643,14 +1816,18 @@ int main(int argc, char **argv) {
 #if DPDFNET_COUNT_ALLOCATIONS
     const auto before =
         filter_test_instrumentation::callback_allocations.load();
+    const auto frees =
+        filter_test_instrumentation::callback_deallocations.load();
     {
       CallbackScope callback;
       void *memory = ::operator new(64);
       ::operator delete(memory);
     }
     require(filter_test_instrumentation::callback_allocations.load() ==
-                before + 1,
-            "callback allocation instrumentation is inactive");
+                    before + 1 &&
+                filter_test_instrumentation::callback_deallocations.load() ==
+                    frees + 1,
+            "callback allocation or deallocation instrumentation is inactive");
 #else
     std::cout << "[SKIP] allocation counting under AddressSanitizer\n";
 #endif
@@ -1679,8 +1856,9 @@ int main(int argc, char **argv) {
                   MODULE_SUCCESS,
               "could not open module for bundled model lookup");
       obs_module_set_pointer(module);
-      test_backend_switch(model);
+      test_backend_switch(model, logs);
     }
+    test_prepared_cold_changes(argv[2]);
     test_empty_custom_model_error();
     test_direct_callbacks(model.string(), log_probe);
     test_obs_lifecycle(model.string());

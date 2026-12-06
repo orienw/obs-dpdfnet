@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <stdexcept>
 #include <type_traits>
 #include <vector>
 
@@ -20,14 +21,15 @@ public:
     if (cap <= buf_.size())
       return;
     std::vector<T> next(cap);
-    if (count_) {
-      const size_t cur = buf_.size();
-      const size_t first = std::min(count_, cur - head_);
-      std::memcpy(next.data(), &buf_[head_], first * sizeof(T));
-      if (count_ > first)
-        std::memcpy(next.data() + first, buf_.data(),
-                    (count_ - first) * sizeof(T));
-    }
+    use_storage(next);
+  }
+
+  // The caller supplies an allocated buffer and takes the old one back.
+  void use_storage(std::vector<T> &next) {
+    if (next.size() <= buf_.size())
+      return;
+    if (count_)
+      peek(next.data(), count_);
     buf_.swap(next);
     head_ = 0;
   }
@@ -48,6 +50,13 @@ public:
     ensure(count_ + n);
     push_unchecked(src, n);
   }
+
+  void push_reserved(const T *src, size_t n) {
+    if (!try_push(src, n))
+      throw std::length_error("prepared ring storage is too small");
+  }
+
+  void push_reserved(const T &value) { push_reserved(&value, 1); }
 
   bool try_push(const T *src, size_t n) {
     if (n > buf_.size() - count_)

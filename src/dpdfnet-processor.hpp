@@ -23,6 +23,18 @@ struct DpdfnetPacketInfo {
   uint64_t timestamp = 0;
 };
 
+struct DpdfnetBoundaryCapacity {
+  std::array<size_t, DPDFNET_MAX_AUDIO_PLANES> samples{};
+  size_t packets = 0;
+};
+
+struct DpdfnetBoundaryStorage {
+  bool fits(const DpdfnetBoundaryCapacity &capacity) const;
+  void prepare(const DpdfnetBoundaryCapacity &capacity);
+  std::array<std::vector<float>, DPDFNET_MAX_AUDIO_PLANES> audio;
+  std::vector<DpdfnetPacketInfo> packets;
+};
+
 struct DpdfnetRealtimeCapacity {
   size_t input_samples = 0;
   size_t output_samples = 0;
@@ -136,6 +148,9 @@ struct DpdfnetProcessResult {
   uint64_t timestamp = 0;
   size_t processed_hops = 0;
   size_t inference_hops = 0;
+  size_t previous_model_hops = 0;
+  // Only set when this callback ran both models.
+  uint64_t model_handoff_ns = 0;
   bool resampler_refresh_needed = false;
   std::array<char, 256> message = {};
 };
@@ -163,6 +178,7 @@ struct DpdfnetProcessorSnapshot {
 };
 
 struct DpdfnetProcessorState {
+  bool matches_geometry(const DpdfnetInference &model) const;
   bool has_model = false;
   bool resampling = false;
   bool bypass = false;
@@ -175,6 +191,7 @@ struct DpdfnetProcessorState {
   int model_rate = 0;
   int n_fft = 0;
   int hop_size = 0;
+  int output_delay_hops = 0;
   unsigned consecutive_failures = 0;
   uint64_t oversized_packets = 0;
   uint64_t capacity_failures = 0;
@@ -192,13 +209,26 @@ class DpdfnetProcessor {
 public:
   DpdfnetProcessor();
 
-  DpdfnetModelBundle replace_model(DpdfnetModelBundle model);
+  // A caller sharing the processor with the audio thread prepares any missing
+  // boundary storage before the change and releases displaced storage
+  // afterward.
+  DpdfnetBoundaryCapacity boundary_growth() const;
+  DpdfnetModelBundle replace_model(DpdfnetModelBundle model,
+                                   DpdfnetBoundaryStorage *spare = nullptr);
+  // Settings load models, and settings or the worker reclaim them.
+  // The callback only stops using the previous model at the end of its fade.
+  const DpdfnetInference *processing_model() const {
+    return switch_fading_ ? previous_model_.get() : model_.get();
+  }
+  bool has_retired_model() const { return previous_model_ && !switch_fading_; }
+  std::unique_ptr<DpdfnetInference> take_retired_model();
   DpdfnetResamplers replace_resamplers(DpdfnetResamplers resamplers,
                                        bool reset_model = true);
   DpdfnetResamplers release_invalid_resamplers();
   void set_format(uint32_t sample_rate, size_t channels);
-  bool set_controls(const DpdfnetControls &controls);
-  void reset_state();
+  bool set_controls(const DpdfnetControls &controls,
+                    DpdfnetBoundaryStorage *spare = nullptr);
+  void reset_state(DpdfnetBoundaryStorage *spare = nullptr);
   void reset_stream();
   bool disable_for_realtime_overload(const char *message);
   bool resume_after_overload();
@@ -223,7 +253,11 @@ private:
   // treats the same deviations as continuous audio.
   static constexpr uint64_t MAX_TIMESTAMP_DEVIATION_NS = 70000000ULL;
 
-  void reset_audio_state(bool reset_model = true);
+  void reset_audio_state(bool keep_boundary = false);
+  void save_pending_audio(DpdfnetBoundaryStorage *spare);
+  void clear_boundary_audio();
+  bool emit_boundary_audio(DpdfnetProcessResult &result, uint32_t input_frames);
+  void start_model_bridge();
   void recompute_mix();
   void recompute_path();
   void recompute_latency();
@@ -234,18 +268,29 @@ private:
   size_t to_native_frames(size_t model_frames) const;
   DpdfnetProcessResult process_packet(const DpdfnetAudioPacket &audio);
   bool push_input(const DpdfnetAudioPacket &audio);
-  void process_available_hops(size_t &processed_hops, size_t &inference_hops);
+  void process_available_hops(DpdfnetProcessResult &result);
   void count_clean_hop();
-  DpdfnetProcessResult pop_output_packet(size_t processed_hops);
+  void pop_output_packet(DpdfnetProcessResult &result);
   DpdfnetProcessResult failure_result(const char *message);
   DpdfnetProcessResult capacity_failure_result(uint32_t frames, bool oversized);
 
   std::unique_ptr<DpdfnetInference> model_;
+  std::unique_ptr<DpdfnetInference> previous_model_;
+  bool switch_fading_ = false;
   std::unique_ptr<StreamingStft> stft_;
   DpdfnetResamplers resamplers_;
 
   DpdfnetRealtimeStorage realtime_;
   std::array<std::vector<float>, DPDFNET_MAX_AUDIO_PLANES> output_storage_;
+
+  // Captured audio a settings change would otherwise discard. Only settings
+  // calls grow these rings. Each callback can return at most one OBS packet.
+  std::array<Ring<float>, DPDFNET_MAX_AUDIO_PLANES> boundary_audio_;
+  Ring<DpdfnetPacketInfo> boundary_packets_;
+  uint32_t boundary_packet_offset_ = 0;
+  uint64_t boundary_next_timestamp_ = 0;
+  bool boundary_awaiting_input_ = false;
+  size_t discard_resampler_prefill_ = 0;
 
   uint32_t sample_rate_ = 0;
   size_t channels_ = 0;
