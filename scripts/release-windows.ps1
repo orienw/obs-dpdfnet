@@ -47,7 +47,10 @@ if (!$ObsSource -or !(Test-Path -LiteralPath "$ObsSource\libobs\obs-config.h" -P
 # for.
 cmake --build $BuildDir --config Release
 if ($LASTEXITCODE -ne 0) { throw "The build failed" }
-$Version = (Get-Content -Raw -LiteralPath (Join-Path (Get-Cached "CMAKE_HOME_DIRECTORY") "VERSION")).Trim()
+$SourceDir = Get-Cached "CMAKE_HOME_DIRECTORY"
+$Version = (Get-Content -Raw -LiteralPath (Join-Path $SourceDir "VERSION")).Trim()
+$SourceUrl = cmake "-DSOURCE_DIR=$SourceDir" "-DVERSION=$Version" -P "$PSScriptRoot/release-source.cmake"
+if ($LASTEXITCODE -ne 0) { throw "Could not identify the plugin source in $SourceDir" }
 
 # The notes describe what the build used, not what the repository pins.
 $ObsConfig = Get-Content -Raw -LiteralPath "$ObsSource\libobs\obs-config.h"
@@ -114,10 +117,10 @@ NOTES
 LICENSING
 - $BinaryLicense
 - Bundled DPDFNet models: Apache-2.0. ONNX Runtime: MIT. KissFFT: BSD-3-Clause.
-- Details: data\THIRD_PARTY.md, data\LICENSES\, data\ThirdPartyNotices.txt,
-  data\ONNXRuntime-LICENSE.txt.
+- See obs-dpdfnet\data\THIRD_PARTY.md for pinned third-party sources. That folder
+  also contains LICENSES\, ThirdPartyNotices.txt and ONNXRuntime-LICENSE.txt.
 
-Source code: https://github.com/orienw/obs-dpdfnet (release tag v$Version)
+Plugin source: $SourceUrl
 "@
     Set-Content -Encoding ASCII -Path (Join-Path $Staging "INSTALL.txt") -Value $InstallTxt
 

@@ -108,4 +108,4 @@ See [BUILDING.md](BUILDING.md) for CMake builds on Windows, Linux, and macOS, CM
 
 ## License
 
-The plugin source is GPL-2.0-or-later. Distributions that include Ceva's Apache-2.0 inference backend use GPLv3 for the combined plugin. The bundled models and other dependencies keep their upstream licenses. See the [model manifest](models/manifest.json), [LICENSE](LICENSE), [THIRD_PARTY.md](THIRD_PARTY.md), and [LICENSES/](LICENSES/).
+The plugin source is GPL-2.0-or-later. Distributions that include Ceva's Apache-2.0 inference backend use GPLv3 for the combined plugin. The bundled models and other dependencies keep their upstream licenses. For the exact third-party sources used in release builds, see [THIRD_PARTY.md](THIRD_PARTY.md). See also the [model manifest](models/manifest.json), [LICENSE](LICENSE), and [LICENSES/](LICENSES/).

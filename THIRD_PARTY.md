@@ -7,12 +7,12 @@ other dependencies are downloaded for the build.
 
 - DPDFNet ONNX models derived from `Ceva-IP/DPDFNet`, Apache-2.0.
   - Modified by obs-dpdfnet to retain frequency-major features between recurrent blocks and declare the four-hop model delay. The trained weights are preserved.
-  - Source: `https://huggingface.co/Ceva-IP/DPDFNet`
+  - [Upstream ONNX models at e3efebc](https://huggingface.co/Ceva-IP/DPDFNet/tree/e3efebcb54d75b76681ad74f8c65ff8ae175cbfb/onnx).
   - Bundled files:
     - `models/dpdfnet8_48khz_hr.onnx`
     - `models/dpdfnet2_48khz_hr.onnx`
   - Source revision, sizes, and SHA-256 hashes are recorded in
-    `models/manifest.json`.
+    [models/manifest.json](models/manifest.json).
   - License text: `LICENSES/Apache-2.0.txt`
 
 ## Test Data
@@ -32,8 +32,10 @@ Not part of the plugin.
 
 - Ceva DPDFNet optimized inference and both W7A8 models, Apache-2.0.
   Native-enabled builds compile the C kernels and embed the matching weights
-  from [optimized_inference at 8f26a6e](https://github.com/ceva-ip/DPDFNet/tree/8f26a6edbd0199778c19af83ac91672b4ed48ed6/optimized_inference).
-  The obs-dpdfnet patch moves recurrent scratch storage into the model context.
+  from `optimized_inference/`. The [preserved source archive](https://github.com/orienw/obs-dpdfnet/releases/download/third-party-sources/ceva-dpdfnet-8f26a6e.tar.gz)
+  contains [ceva-ip/DPDFNet at 8f26a6e](https://github.com/ceva-ip/DPDFNet/tree/8f26a6edbd0199778c19af83ac91672b4ed48ed6).
+  The patches in the plugin source tree's `cmake/ceva/` directory move
+  recurrent scratch storage into the model context and add the ARM64 port.
   The Apple silicon and Linux ARM64 port uses SIMDe for floating-point kernels
   and NEON signed dot products for quantized matrices. The x64 builds use
   the C intrinsics on Linux and Windows.
@@ -44,18 +46,19 @@ Not part of the plugin.
   weights, patches, and build scripts.
   See [Apache's GPL compatibility guidance](https://www.apache.org/licenses/GPL-compatibility.html).
 - OBS Studio development headers and runtime APIs, GPL-2.0-or-later.
-  - Source: `https://github.com/obsproject/obs-studio`
+  - Release build headers: [OBS Studio 32.0.0](https://github.com/obsproject/obs-studio/tree/32.0.0).
   - License text: `LICENSE`
-- ONNX Runtime, MIT.
-  - Source: `https://github.com/microsoft/onnxruntime`
+- ONNX Runtime 1.32.0, MIT.
+  - The [preserved source archive](https://github.com/orienw/obs-dpdfnet/releases/download/third-party-sources/onnxruntime-1.32.0-fab30a46.tar.gz)
+    mirrors [mlilabs/onnxruntime at fab30a46](https://github.com/mlilabs/onnxruntime/tree/fab30a46491a40f5e4c968b80e8a59acbbb91b53). Microsoft's repository was unavailable.
   - License text: `LICENSES/MIT-ONNXRuntime.txt`
-- KissFFT, BSD-3-Clause.
-  - Source: `https://github.com/mborgerding/kissfft`
+- KissFFT 131.1.0, BSD-3-Clause.
+  - [Source at 8f47a67](https://github.com/mborgerding/kissfft/tree/8f47a67f595a6641c566087bf5277034be64f24d).
   - License texts: `LICENSES/BSD-3-Clause-KissFFT.txt` and
     `LICENSES/BSD-3-Clause.txt`
-- SIMDe headers, MIT.
-  - Source: `https://github.com/simd-everywhere/simde`
-  - License text: `LICENSES/MIT-SIMDe.txt`
+- SIMDe headers, MIT, with [CC0-1.0](https://creativecommons.org/publicdomain/zero/1.0/) support headers.
+  - [macOS release source at f3e82621](https://github.com/simd-everywhere/simde/tree/f3e8262173b7089db9a9d57a9ecef8dd07ad9c97).
+  - MIT license and copyright notices: `LICENSES/MIT-SIMDe.txt`
 
 The Windows plugin uses ONNX Runtime as `onnxruntime_dpdfnet.dll` to avoid
 colliding with older `onnxruntime.dll` copies that may be present elsewhere on a

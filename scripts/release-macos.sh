@@ -40,7 +40,9 @@ fi
 # Bring the build up to date first, so the zip holds the version it is named
 # for.
 cmake --build "$build_dir"
-version="$(tr -d '[:space:]' < "$(cached CMAKE_HOME_DIRECTORY)/VERSION")"
+source_dir="$(cached CMAKE_HOME_DIRECTORY)"
+version="$(tr -d '[:space:]' < "$source_dir/VERSION")"
+source_url="$(cmake "-DSOURCE_DIR=$source_dir" "-DVERSION=$version" -P "$(dirname "$0")/release-source.cmake")"
 
 # The notes describe what the build used, not what the repository pins.
 obs_api() {
@@ -117,10 +119,11 @@ NOTES
 LICENSING
 - $binary_license
 - Bundled DPDFNet models: Apache-2.0. ONNX Runtime: MIT. KissFFT: BSD-3-Clause.
-- Details: THIRD_PARTY.md, LICENSES/, ThirdPartyNotices.txt, and
-  ONNXRuntime-LICENSE.txt in the same folder.
+- See obs-dpdfnet.plugin/Contents/Resources/THIRD_PARTY.md for pinned third-party
+  sources. That folder also contains LICENSES/, ThirdPartyNotices.txt and
+  ONNXRuntime-LICENSE.txt.
 
-Source code: https://github.com/orienw/obs-dpdfnet (release tag v$version)
+Plugin source: $source_url
 END_OF_TEXT
 
 zip="$build_dir/obs-dpdfnet-$version-macos-arm64.zip"

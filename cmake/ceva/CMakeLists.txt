@@ -41,10 +41,6 @@ set(ceva_revision 8f26a6edbd0199778c19af83ac91672b4ed48ed6)
 FetchContent_Declare(ceva_upstream
   URL "https://codeload.github.com/ceva-ip/DPDFNet/tar.gz/${ceva_revision}"
   URL_HASH SHA256=3667f32e2036aa2707a199045e566096e9eaa047099cfdf394f77cfb9ae8dbe1
-  # The Windows workflow attaches this archive to the release. FetchContent
-  # honors DOWNLOAD_DIR only while CMP0168 is OLD, as it is below CMake 3.30.
-  DOWNLOAD_DIR "${CMAKE_CURRENT_BINARY_DIR}/source-archive"
-  DOWNLOAD_NAME ceva-source.tar.gz
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE
   SOURCE_SUBDIR optimized_inference/include
 )

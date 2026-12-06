@@ -33,6 +33,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-tags: true
 
       - name: Check pinned versions
         run: |
@@ -131,15 +133,15 @@ jobs:
           ctest --test-dir build --show-only=json-v1 |
             jq -r '.tests[]
               | select(.name | IN("processor", "filter-integration", "installed-module"))
-              | .command | @sh' > test-commands.txt
-          test "$(wc -l < test-commands.txt)" -eq 3
+              | .command | @sh' > build/test-commands.txt
+          test "$(wc -l < build/test-commands.txt)" -eq 3
           export DYLD_FRAMEWORK_PATH="$OBS_CURRENT_APP/Contents/Frameworks"
           export DYLD_LIBRARY_PATH="$DYLD_FRAMEWORK_PATH"
           while read -r command; do
-            eval "$command" | tee test-output.txt
-          done < test-commands.txt
+            eval "$command" | tee build/test-output.txt
+          done < build/test-commands.txt
           # The module test ran last.
-          grep -qF "libobs $OBS_VERSION" test-output.txt
+          grep -qF "libobs $OBS_VERSION" build/test-output.txt
 
       - name: Check the install
         run: |
@@ -160,8 +162,8 @@ jobs:
           echo "$rpaths"
           test "$rpaths" = '@loader_path/../Frameworks'
           # Only OBS entry points may be exported.
-          nm -gUj "$plugin" | LC_ALL=C sort > exported-symbols.txt
-          grep '^_' src/exports-macos.txt | diff - exported-symbols.txt
+          nm -gUj "$plugin" | LC_ALL=C sort > build/exported-symbols.txt
+          grep '^_' src/exports-macos.txt | diff - build/exported-symbols.txt
           # Apple silicon loads only code with a valid signature.
           codesign --verify --deep --strict install/obs-dpdfnet.plugin
           for binary in "$plugin" "$runtime"; do
@@ -170,8 +172,8 @@ jobs:
               grep -qE 'minos 14\.0$'
           done
           # Nothing more and nothing less than the expected files.
-          (cd install && find . -type f -o -type l | LC_ALL=C sort) > installed-files.txt
-          diff tests/macos-install-files.txt installed-files.txt
+          (cd install && find . -type f -o -type l | LC_ALL=C sort) > build/installed-files.txt
+          diff tests/macos-install-files.txt build/installed-files.txt
 
       - name: Benchmark
         run: |
@@ -193,6 +195,9 @@ jobs:
           # The notes name the versions this job pins, and the plugin in the
           # zip is intact and loads.
           unzip -q build/obs-dpdfnet-*-macos-arm64.zip -d unpacked
+          version=$(cat VERSION)
+          source_ref=$(git tag --points-at HEAD --list "v$version")
+          grep -Fx "Plugin source: https://github.com/orienw/obs-dpdfnet/tree/${source_ref:-$GITHUB_SHA}" unpacked/INSTALL.txt
           grep -F "Built against OBS Studio $OBS_MINIMUM_VERSION and ONNX Runtime $ONNXRUNTIME_VERSION." \
             unpacked/INSTALL.txt
           grep -F 'The combined plugin is distributed under GPLv3.' unpacked/INSTALL.txt
@@ -218,7 +223,6 @@ jobs:
           }
           check_line _obs_module_load 'plugin-main\.cpp'
           check_line _dpdfnet_process 'runtime\.c'
-          version=$(cat VERSION)
           tar -czf "build/obs-dpdfnet-$version-macos-arm64-symbols.tar.gz" -C build obs-dpdfnet.dSYM
 
       - name: Upload release candidate

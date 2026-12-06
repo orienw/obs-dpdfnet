@@ -2,11 +2,17 @@
 
 This guide covers building `obs-dpdfnet` from source, running tests and benchmarks, and using custom ONNX models.
 
-CI downloads pinned ONNX Runtime archives from Microsoft's GitHub releases. If a download fails, it tries npmmirror and verifies the archive against the same SHA-256 before extracting it.
+CI requests pinned ONNX Runtime binaries from Microsoft's GitHub releases, falls back to npmmirror if the download fails, and verifies the same SHA-256 before extraction. The [ONNX Runtime 1.32.0 source archive](https://github.com/orienw/obs-dpdfnet/releases/download/third-party-sources/onnxruntime-1.32.0-fab30a46.tar.gz) matches the bundled runtime. All pinned third-party sources are listed in [THIRD_PARTY.md](THIRD_PARTY.md).
+
+To package a release ZIP, configure the build from a Git checkout. The packaging scripts use its tag or commit for the plugin source link in `INSTALL.txt`.
 
 ## Optional Ceva inference
 
-The Linux and macOS examples below enable Ceva with `-DDPDFNET_ENABLE_CEVA=ON`. Omit the option for an ONNX Runtime-only build. On Linux x86-64, Linux AArch64, and Apple silicon macOS, CMake downloads and verifies the pinned source archive and both weight files, then links the backend into the plugin. Releases that include Ceva carry the same archive as `obs-dpdfnet-<version>-ceva-source.tar.gz`. To build from a copy, extract it and pass `-DFETCHCONTENT_SOURCE_DIR_CEVA_UPSTREAM=` with the full path of the `DPDFNet-<commit>` directory it contains, here or to the Windows DLL build below. ARM64 builds use the SIMDe headers required by libobs. The ARM integer kernels use native NEON dot products. Linux checks for the dot product extension at runtime. All Apple silicon Macs support it. On x64 the runtime checks for AVX2 and FMA.
+The Linux and macOS examples below enable Ceva with `-DDPDFNET_ENABLE_CEVA=ON`. Omit the option for an ONNX Runtime-only build. On Linux x86-64, Linux AArch64, and Apple silicon macOS, CMake downloads and verifies the pinned source archive and both weight files, then links the backend into the plugin.
+
+The [preserved Ceva source archive](https://github.com/orienw/obs-dpdfnet/releases/download/third-party-sources/ceva-dpdfnet-8f26a6e.tar.gz) contains the C code and weights from [ceva-ip/DPDFNet at 8f26a6e](https://github.com/ceva-ip/DPDFNet/tree/8f26a6edbd0199778c19af83ac91672b4ed48ed6). Extract it with `tar -xzf ceva-dpdfnet-8f26a6e.tar.gz`. Pass `-DFETCHCONTENT_SOURCE_DIR_CEVA_UPSTREAM=` with the full path to the extracted directory containing `optimized_inference/`, here or in the Windows DLL build below.
+
+ARM64 builds use the SIMDe headers required by libobs. The ARM integer kernels use native NEON dot products. Linux checks for the dot product extension at runtime. All Apple silicon Macs support it. On x64 the runtime checks for AVX2 and FMA.
 
 On Windows x64, build the C DLL with [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw), CMake and Ninja. Put LLVM-MinGW's `bin` on PATH first. The plugin itself builds with MSVC.
 

@@ -1,4 +1,14 @@
-Copyright (c) 2017 Evan Nemerson <evan@nemerson.com>
+Copyright (c) 2017-2021 Evan Nemerson <evan@nemerson.com>
+Copyright (c) 2019-2020 Michael R. Crusoe <crusoe@debian.org>
+Copyright (c) 2020 Himanshi Mathur <himanshi18037@iiitd.ac.in>
+Copyright (c) 2020 Hidayat Khan <huk2209@gmail.com>
+Copyright (c) 2015-2017 John W. Ratcliff <jratcliffscarab@gmail.com>
+Copyright (c) 2015 Brandon Rowlett <browlett@nvidia.com>
+Copyright (c) 2015 Ken Fast <kfast@gdeb.com>
+Copyright (c) 2017 Hasindu Gamaarachchi <hasindu@unsw.edu.au>
+Copyright (c) 2018 Jeff Daily <jeff.daily@amd.com>
+Copyright (c) 2023 Yi-Yen Chung <eric681@andestech.com> (Copyright owned by Andes Technology)
+Copyright (c) 2023 Ju-Hung Li <jhlee@pllab.cs.nthu.edu.tw> (Copyright owned by NTHU pllab)
 
 Permission is hereby granted, free of charge, to any person obtaining
 a copy of this software and associated documentation files (the

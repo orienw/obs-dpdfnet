@@ -19,6 +19,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-tags: true
 
       - name: Test the download script
         run: ./tests/download-archive-tests.ps1
@@ -252,6 +254,13 @@ jobs:
           # The notes name the versions this job pins, and the plugin in the
           # zip loads from a folder that holds nothing else.
           Expand-Archive build/obs-dpdfnet-*-windows-x64.zip unpacked
+          $version = (Get-Content -Raw VERSION).Trim()
+          $sourceRef = git tag --points-at HEAD --list "v$version"
+          if (!$sourceRef) { $sourceRef = $env:GITHUB_SHA }
+          $sourceLine = "Plugin source: https://github.com/orienw/obs-dpdfnet/tree/$sourceRef"
+          if ((Get-Content -LiteralPath unpacked/INSTALL.txt) -cnotcontains $sourceLine) {
+            throw "Expected '$sourceLine' in INSTALL.txt"
+          }
           foreach ($line in @(
             "Built against OBS Studio $DpdfnetMinimumObsVersion and ONNX Runtime $DpdfnetDefaultOnnxRuntimeVersion.",
             "The combined plugin is distributed under GPLv3."
@@ -265,7 +274,6 @@ jobs:
           ./build/module-test/Release/dpdfnet-module-test.exe `
             (Join-Path $plugin "bin\64bit\obs-dpdfnet.dll") (Join-Path $plugin "data")
           if ($LASTEXITCODE -ne 0) { throw "The plugin in the zip did not load" }
-          $version = (Get-Content -Raw VERSION).Trim()
           # Resolve an export from each shipped DLL to a source line using its PDB.
           $pdbs = @("build/Release/obs-dpdfnet.pdb", "build/ceva/obs-dpdfnet-ceva.pdb")
           Copy-Item -LiteralPath $pdbs -Destination (Join-Path $plugin "bin/64bit")
@@ -296,9 +304,6 @@ jobs:
           }
           Compress-Archive -LiteralPath $pdbs `
             -DestinationPath "build/obs-dpdfnet-$version-windows-x64-symbols.zip"
-          # The Ceva source the DLL was built from, for the release page.
-          Copy-Item -LiteralPath build/ceva/source-archive/ceva-source.tar.gz `
-            -Destination "build/obs-dpdfnet-$version-ceva-source.tar.gz"
 
       - name: Upload release candidate
         if: github.event_name != 'pull_request'
@@ -306,9 +311,7 @@ jobs:
         with:
           name: windows-release
           if-no-files-found: error
-          path: |
-            build/obs-dpdfnet-*-windows-x64.zip
-            build/obs-dpdfnet-*-ceva-source.tar.gz
+          path: build/obs-dpdfnet-*-windows-x64.zip
 
       - name: Upload tagged symbols
         if: startsWith(github.ref, 'refs/tags/v')
@@ -369,9 +372,9 @@ jobs:
           unzip -q "build/obs-dpdfnet-$version-windows-x64-symbols.zip" -d symbols/windows-x64
           tar -xzf "build/obs-dpdfnet-$version-macos-arm64-symbols.tar.gz" -C symbols/macos-arm64
           (cd symbols && zip -qr "$symbols" .)
+          repo_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" \
             --draft "${prerelease[@]}" \
             --title "$version" \
-            --notes "" \
-            "$zip" "$mac_zip" "build/obs-dpdfnet-$version-ceva-source.tar.gz" \
-            "$symbols"
+            --notes "[Plugin source]($repo_url/tree/$GITHUB_REF_NAME) and [pinned third-party sources]($repo_url/blob/$GITHUB_REF_NAME/THIRD_PARTY.md)." \
+            "$zip" "$mac_zip" "$symbols"
