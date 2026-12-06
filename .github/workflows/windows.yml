@@ -363,10 +363,15 @@ jobs:
           if [[ "$version" == 0.* || "$version" == *[a-zA-Z-]* ]]; then
             prerelease=(--prerelease)
           fi
+          # One symbols archive, so each system's name is on only one download.
+          symbols="$PWD/build/obs-dpdfnet-$version-debug-symbols.zip"
+          mkdir -p symbols/windows-x64 symbols/macos-arm64
+          unzip -q "build/obs-dpdfnet-$version-windows-x64-symbols.zip" -d symbols/windows-x64
+          tar -xzf "build/obs-dpdfnet-$version-macos-arm64-symbols.tar.gz" -C symbols/macos-arm64
+          (cd symbols && zip -qr "$symbols" .)
           gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" \
             --draft "${prerelease[@]}" \
             --title "$version" \
             --notes "" \
             "$zip" "$mac_zip" "build/obs-dpdfnet-$version-ceva-source.tar.gz" \
-            "build/obs-dpdfnet-$version-windows-x64-symbols.zip" \
-            "build/obs-dpdfnet-$version-macos-arm64-symbols.tar.gz"
+            "$symbols"
