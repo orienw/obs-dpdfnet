@@ -216,6 +216,7 @@ OBS_MODULE_USE_DEFAULT_LOCALE("obs-dpdfnet", "en-US")
 extern struct obs_source_info dpdfnet_filter_info;
 extern std::atomic<uint64_t> dpdfnet_test_extra_processing_ns;
 extern std::atomic<uint64_t> dpdfnet_test_retry_delay_divisor;
+extern std::atomic<uint64_t> dpdfnet_test_worker_passes;
 extern std::atomic<bool> dpdfnet_test_fail_next_resampler;
 
 namespace {
@@ -1658,16 +1659,16 @@ void test_jumps_do_not_rebuild_properties(const std::filesystem::path &fixtures,
   feed(20);
   for (int jump = 0; jump < 3; ++jump) {
     const size_t from = logs.size();
+    const uint64_t passes = dpdfnet_test_worker_passes;
     timestamp += 200000000ULL;
     feed(1);
-    bool rebuilt = false;
-    for (int attempt = 0; attempt < 1000 && !rebuilt; ++attempt) {
-      rebuilt = logs.contains("activated fresh", from);
-      if (!rebuilt)
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    require(rebuilt, "a resampled timestamp jump did not rebuild the "
-                     "resamplers");
+    // The worker reads the status after it logs the rebuild. Wait for that
+    // too, or it could read the status during the next jump.
+    require(eventually([&] {
+              return logs.contains("activated fresh", from) &&
+                     dpdfnet_test_worker_passes > passes;
+            }),
+            "a resampled timestamp jump did not rebuild the resamplers");
     feed(20);
   }
   // The first event may refresh once: the worker has not seen a status yet.

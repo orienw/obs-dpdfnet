@@ -26,6 +26,9 @@
 // machine or minute-long waits. The plugin build does not have them.
 std::atomic<uint64_t> dpdfnet_test_extra_processing_ns{0};
 std::atomic<uint64_t> dpdfnet_test_retry_delay_divisor{1};
+// Counts the worker's finished passes. A pass logs its work before it
+// refreshes the status, so a test waits for the count, not only the log.
+std::atomic<uint64_t> dpdfnet_test_worker_passes{0};
 #endif
 
 namespace {
@@ -1238,6 +1241,9 @@ private:
         retry_after_overload();
       if (status_changed)
         refresh_properties_if_status_changed();
+#ifdef DPDFNET_FILTER_TEST_HOOKS
+      ++dpdfnet_test_worker_passes;
+#endif
       request_lock.lock();
     }
   }
