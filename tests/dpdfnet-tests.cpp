@@ -1778,6 +1778,45 @@ void test_model_handoff(const std::filesystem::path &fixtures) {
   }
 }
 
+void test_failure_during_handoff(const std::filesystem::path &fixtures) {
+  // The old model fails on the first hop of its fade-out. The new one
+  // fails on every non-silent hop, starting on a later callback.
+  auto processor = make_processor(
+      (fixtures / "runtime_delayed_nonfinite_spectrum_output.onnx").string());
+  std::array<float, 480> input;
+  input.fill(0.1f);
+  DpdfnetAudioPacket packet;
+  packet.data[0] = input.data();
+  packet.frames = 480;
+  packet.timestamp = NS_PER_SECOND;
+  const auto feed = [&] {
+    auto output = processor.process(packet);
+    packet.timestamp += 10'000'000;
+    return output;
+  };
+  for (int i = 0; i < 7; ++i)
+    require(feed().event == DpdfnetEvent::None, "old model failed too soon");
+  processor.replace_model(prepare_dpdfnet_model(
+      (fixtures / "runtime_nonfinite_spectrum_output.onnx").string()));
+  const auto old = feed();
+  require(old.previous_model_hops == 1 &&
+              old.event == DpdfnetEvent::ProcessingFailure &&
+              processor.has_retired_model(),
+          "fault during the fade did not retire the failing model");
+  require(!processor.state().consecutive_failures &&
+              processor.snapshot().last_error.empty(),
+          "replacement inherited the retiring model's failure");
+  int attempts = 0;
+  for (int i = 0; i < 10 && !processor.state().processing_disabled; ++i) {
+    const auto result = feed();
+    if (result.inference_hops && ++attempts == 1)
+      require(result.event == DpdfnetEvent::ProcessingFailure,
+              "replacement's first failure was not reported");
+  }
+  require(attempts == 3 && processor.state().processing_disabled,
+          "replacement did not get three attempts of its own");
+}
+
 void test_paused_model_reselection(const std::filesystem::path &fixtures) {
   const auto path = (fixtures / "valid_delayed_negation.onnx").string();
   auto switched = make_processor(path);
@@ -2603,6 +2642,9 @@ int main(int argc, char **argv) {
            passed;
   passed = run_test("model switch fade and ownership",
                     [&] { test_model_handoff(fixtures); }) &&
+           passed;
+  passed = run_test("failure during a model handoff",
+                    [&] { test_failure_during_handoff(fixtures); }) &&
            passed;
   passed = run_test("model reselection after overload",
                     [&] { test_paused_model_reselection(fixtures); }) &&

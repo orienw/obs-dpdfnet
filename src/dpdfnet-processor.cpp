@@ -1102,11 +1102,14 @@ void DpdfnetProcessor::pop_output_packet(DpdfnetProcessResult &result) {
 }
 
 DpdfnetProcessResult DpdfnetProcessor::failure_result(const char *message) {
-  ++consecutive_failures_;
-  healthy_hops_ = 0;
-  std::snprintf(last_error_.data(), last_error_.size(), "%s", message);
-  const bool report = !process_error_reported_;
-  process_error_reported_ = true;
+  const bool retiring = switch_fading_;
+  const bool report = retiring || !process_error_reported_;
+  if (!retiring) {
+    ++consecutive_failures_;
+    healthy_hops_ = 0;
+    std::snprintf(last_error_.data(), last_error_.size(), "%s", message);
+    process_error_reported_ = true;
+  }
   const bool opened = consecutive_failures_ >= MAX_CONSECUTIVE_FAILURES;
   if (opened)
     disable_reason_ = DpdfnetDisableReason::RepeatedProcessingFailures;
@@ -1124,7 +1127,8 @@ DpdfnetProcessResult DpdfnetProcessor::failure_result(const char *message) {
              : (report ? DpdfnetEvent::ProcessingFailure : DpdfnetEvent::None);
   result.resampler_refresh_needed = needs_fresh_resamplers && !opened;
   if (result.event != DpdfnetEvent::None)
-    std::snprintf(result.message.data(), result.message.size(), "%s", message);
+    std::snprintf(result.message.data(), result.message.size(), "%s%s",
+                  retiring ? "outgoing model: " : "", message);
   return result;
 }
 
