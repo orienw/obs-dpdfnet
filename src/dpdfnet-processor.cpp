@@ -1232,6 +1232,15 @@ bool DpdfnetProcessor::resume_after_overload() {
 DpdfnetProcessResult
 DpdfnetProcessor::process(const DpdfnetAudioPacket &audio) {
   DenormalModeGuard denormal_guard;
+  // A non-finite sample can break inference and reach OBS through the dry
+  // signal. Silence it before either path sees it.
+  for (size_t ch = 0; ch < channels_; ++ch) {
+    float *samples = audio.data[ch];
+    if (samples)
+      std::replace_if(
+          samples, samples + audio.frames,
+          [](float x) { return !std::isfinite(x); }, 0.0f);
+  }
   DpdfnetProcessResult result = process_packet(audio);
   if (audio.frames && result.disposition == DpdfnetDisposition::Passthrough)
     pass_through(audio, result);

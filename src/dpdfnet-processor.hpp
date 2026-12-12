@@ -114,7 +114,8 @@ struct DpdfnetControls {
 };
 
 struct DpdfnetAudioPacket {
-  // Oversized packets use OBS's planes to return the delayed original audio.
+  // Non-finite samples are silenced in place. Oversized packets also use
+  // OBS's planes to return the delayed original audio.
   std::array<float *, DPDFNET_MAX_AUDIO_PLANES> data = {};
   uint32_t frames = 0;
   uint64_t timestamp = 0;

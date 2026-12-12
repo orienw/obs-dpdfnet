@@ -896,6 +896,34 @@ void test_capacity_failure_diagnostics(const std::string &model_path) {
           "later oversized packet did not invalidate used resamplers");
 }
 
+void test_nonfinite_input(const std::filesystem::path &fixtures) {
+  // This model fails on any nonzero input. The other channel checks that
+  // bypass preserves the finite samples surrounding each invalid value.
+  auto processor = make_processor(
+      (fixtures / "runtime_nonfinite_spectrum_output.onnx").string(), 48000, 2);
+  DpdfnetControls controls;
+  controls.bypass = true;
+  processor.set_controls(controls);
+  std::array<float, 960> left{}, right{};
+  right.fill(0.25f);
+  left[5] = right[5] = std::numeric_limits<float>::quiet_NaN();
+  left[6] = right[6] = std::numeric_limits<float>::infinity();
+  left[7] = right[7] = -std::numeric_limits<float>::infinity();
+  DpdfnetAudioPacket packet;
+  packet.frames = 960;
+  packet.timestamp = NS_PER_SECOND;
+  packet.data[0] = left.data();
+  packet.data[1] = right.data();
+  const auto result = processor.process(packet);
+  require(result.disposition == DpdfnetDisposition::Processed &&
+              result.event == DpdfnetEvent::None && result.frames == 480,
+          "invalid input interrupted processing");
+  for (size_t i = 0; i < result.frames; ++i)
+    require(result.data[0][i] == 0.0f &&
+                result.data[1][i] == (i >= 5 && i <= 7 ? 0.0f : 0.25f),
+            "invalid input leaked or changed a neighboring sample");
+}
+
 // The right channel carries sample indices through the failure and restart.
 // Bypass keeps inference running and makes every original sample observable.
 void test_failure_timeline(const std::string &model_path, uint32_t rate,
@@ -2685,6 +2713,9 @@ int main(int argc, char **argv) {
       run_test("capacity invariant diagnostic",
                [&] { test_capacity_invariant_diagnostic(low_cpu_model); }) &&
       passed;
+  passed = run_test("non-finite microphone samples",
+                    [&] { test_nonfinite_input(fixtures); }) &&
+           passed;
   const auto faulty =
       (fixtures / "runtime_nonfinite_spectrum_output.onnx").string();
   for (uint32_t rate : {48000, 44100, 96000}) {
