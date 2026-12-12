@@ -468,6 +468,7 @@ DpdfnetProcessor::replace_model(DpdfnetModelBundle bundle,
   expected_timestamp_ = 0;
   have_timestamp_ = false;
   output_packet_offset_ = 0;
+  dry_prefix_ = 0;
   noisy_history_offset_ = 0;
   warmup_hops_ = model_ ? model_->output_delay_hops() : 0;
   bridge_hops_ = 0;
@@ -505,11 +506,19 @@ DpdfnetProcessor::replace_resamplers(DpdfnetResamplers resamplers,
     resamplers_valid_ = true;
     return {};
   }
+  const bool recovering =
+      have_timestamp_ && !resample_path_ &&
+      sample_rate_ != static_cast<uint32_t>(model_->sample_rate());
   DpdfnetResamplers old = std::move(resamplers_);
   resamplers_ = std::move(resamplers);
   resamplers_valid_ = true;
   rate_warning_reported_ = false;
-  if (reset_model)
+  if (recovering) {
+    // The dry queue still carries the original resampler delay. Skip the
+    // new pair's startup samples instead of adding the delay a second time.
+    recompute_path();
+    discard_resampler_prefill_ = resamplers_.prefill_frames();
+  } else if (reset_model)
     reset_audio_state(boundary_awaiting_input_);
   else {
     recompute_path();
@@ -611,8 +620,9 @@ DpdfnetBoundaryCapacity DpdfnetProcessor::boundary_growth() const {
   // A newly processed packet may join the tail before it is drained.
   const size_t frames =
       boundary_audio_[0].size() + pending + MAX_AUDIO_PACKET_FRAMES;
-  const size_t packets =
-      boundary_packets_.size() + realtime_.info_queue.size() + 2;
+  // While waiting for new resamplers, even one-sample packets can replace
+  // the whole tail. Leave room for one more packet before draining it.
+  const size_t packets = boundary_audio_[0].size() + pending + 1;
   for (size_t ch = 0; ch < channels_; ++ch) {
     if (boundary_audio_[ch].capacity() < frames)
       growth.samples[ch] = frames;
@@ -673,7 +683,7 @@ void DpdfnetProcessor::save_pending_audio(DpdfnetBoundaryStorage *spare) {
 }
 
 bool DpdfnetProcessor::emit_boundary_audio(DpdfnetProcessResult &result,
-                                           uint32_t input_frames) {
+                                           uint32_t limit) {
   if (boundary_packets_.empty())
     return true;
   if (result.frames) {
@@ -684,11 +694,8 @@ bool DpdfnetProcessor::emit_boundary_audio(DpdfnetProcessResult &result,
         return false;
     }
   }
-  // Pace the saved tail through the new pipeline's warmup. Once fresh output
-  // arrives, drain any remaining tail so a shorter model delay can take effect.
-  const auto available = static_cast<uint32_t>(
-      std::min<size_t>(boundary_audio_[0].size(),
-                       result.frames ? MAX_AUDIO_PACKET_FRAMES : input_frames));
+  const auto available =
+      static_cast<uint32_t>(std::min<size_t>(boundary_audio_[0].size(), limit));
   const auto info = take_packet_info(boundary_packets_, boundary_packet_offset_,
                                      available, sample_rate_);
   result.disposition = DpdfnetDisposition::Processed;
@@ -714,17 +721,12 @@ bool DpdfnetProcessor::resampler_matches(uint32_t native_rate,
 void DpdfnetProcessor::reset_audio_state(bool keep_boundary) {
   if (!keep_boundary)
     clear_boundary_audio();
-  switch_fading_ = false;
-  discard_resampler_prefill_ = 0;
-  recompute_path();
+  reset_processing();
   recompute_latency();
-  realtime_.input_mono.clear();
-  realtime_.output_mono.clear();
   for (auto &buffer : realtime_.dry_buffers)
     buffer.clear();
   realtime_.info_queue.clear();
-  emitted_since_reset_ = false;
-  mix_ramp_remaining_ = 0;
+  dry_prefix_ = 0;
   output_packet_offset_ = 0;
   expected_timestamp_ = 0;
   have_timestamp_ = false;
@@ -734,6 +736,18 @@ void DpdfnetProcessor::reset_audio_state(bool keep_boundary) {
       realtime_.dry_buffers[channel].try_push(realtime_.zero_scratch.data(),
                                               resamplers_.prefill_frames_);
   }
+}
+
+// A processing fault invalidates the model and wet audio, but the captured
+// samples and their timestamps are still needed for delayed passthrough.
+void DpdfnetProcessor::reset_processing() {
+  switch_fading_ = false;
+  discard_resampler_prefill_ = 0;
+  recompute_path();
+  realtime_.input_mono.clear();
+  realtime_.output_mono.clear();
+  emitted_since_reset_ = false;
+  mix_ramp_remaining_ = 0;
   if (model_)
     model_->reset();
   if (stft_)
@@ -835,7 +849,9 @@ bool DpdfnetProcessor::dry_buffers_have_frames(uint32_t frames) const {
   return true;
 }
 
-bool DpdfnetProcessor::push_input(const DpdfnetAudioPacket &audio) {
+bool DpdfnetProcessor::push_dry(const DpdfnetAudioPacket &audio) {
+  if (!realtime_.info_queue.try_push({audio.frames, audio.timestamp}))
+    return false;
   const float *ch0 = audio.data[0];
   for (size_t channel = 0; channel < channels_; ++channel) {
     const float *data = audio.data[channel];
@@ -845,6 +861,11 @@ bool DpdfnetProcessor::push_input(const DpdfnetAudioPacket &audio) {
       return false;
   }
 
+  return true;
+}
+
+bool DpdfnetProcessor::push_input(const DpdfnetAudioPacket &audio) {
+  const float *ch0 = audio.data[0];
   const float *mono = nullptr;
   if (controls_.input_channel >= 0 &&
       static_cast<size_t>(controls_.input_channel) < channels_) {
@@ -1019,16 +1040,19 @@ void DpdfnetProcessor::count_clean_hop() {
   }
 }
 
-void DpdfnetProcessor::pop_output_packet(DpdfnetProcessResult &result) {
+void DpdfnetProcessor::pop_output_packet(DpdfnetProcessResult &result,
+                                         uint32_t input_frames) {
   if (discard_resampler_prefill_) {
     const size_t skip =
         std::min(discard_resampler_prefill_, realtime_.output_mono.size());
     realtime_.output_mono.pop(skip);
     discard_resampler_prefill_ -= skip;
   }
-  const auto available = static_cast<uint32_t>(
-      std::min(realtime_.output_mono.size(),
-               static_cast<size_t>(MAX_AUDIO_PACKET_FRAMES)));
+  // Pace queued original audio through warmup. Once the model produces
+  // output, a single packet can contain the last dry and first wet samples.
+  const size_t wet = realtime_.output_mono.size();
+  const auto available = static_cast<uint32_t>(std::min<size_t>(
+      dry_prefix_ + wet, wet ? MAX_AUDIO_PACKET_FRAMES : input_frames));
   if (!available || realtime_.info_queue.empty() ||
       !dry_buffers_have_frames(available)) {
     result.disposition = DpdfnetDisposition::Pending;
@@ -1038,9 +1062,15 @@ void DpdfnetProcessor::pop_output_packet(DpdfnetProcessResult &result) {
   const auto info = take_packet_info(
       realtime_.info_queue, output_packet_offset_, available, sample_rate_);
 
-  realtime_.enhanced_scratch.resize(info.frames);
-  realtime_.output_mono.peek(realtime_.enhanced_scratch.data(), info.frames);
-  realtime_.output_mono.pop(info.frames);
+  const auto prefix =
+      static_cast<uint32_t>(std::min<size_t>(dry_prefix_, info.frames));
+  dry_prefix_ -= prefix;
+  const uint32_t frames = info.frames - prefix;
+  if (frames) {
+    realtime_.enhanced_scratch.resize(frames);
+    realtime_.output_mono.peek(realtime_.enhanced_scratch.data(), frames);
+    realtime_.output_mono.pop(frames);
+  }
 
   result.disposition = DpdfnetDisposition::Processed;
   result.frames = info.frames;
@@ -1048,21 +1078,26 @@ void DpdfnetProcessor::pop_output_packet(DpdfnetProcessResult &result) {
                          ? info.timestamp - output_latency_ns_
                          : 0;
 
-  const uint32_t ramp_frames = std::min(info.frames, mix_ramp_remaining_);
+  const uint32_t ramp_frames = std::min(frames, mix_ramp_remaining_);
   const bool need_dry = ramp_frames || dry_gain_ != 0.0f;
   if (need_dry)
-    realtime_.dry_scratch.resize(info.frames);
+    realtime_.dry_scratch.resize(frames);
 
   for (size_t channel = 0; channel < channels_; ++channel) {
-    auto &output = output_storage_[channel];
-    output.resize(info.frames);
-    if (need_dry) {
-      realtime_.dry_buffers[channel].peek(realtime_.dry_scratch.data(),
-                                          info.frames);
-      realtime_.dry_buffers[channel].pop(info.frames);
-    } else {
-      realtime_.dry_buffers[channel].pop(info.frames);
+    auto &storage = output_storage_[channel];
+    storage.resize(info.frames);
+    result.data[channel] = storage.data();
+    auto &buffer = realtime_.dry_buffers[channel];
+    if (prefix) {
+      buffer.peek(storage.data(), prefix);
+      buffer.pop(prefix);
+      if (!frames)
+        continue;
     }
+    float *output = storage.data() + prefix;
+    if (need_dry)
+      buffer.peek(realtime_.dry_scratch.data(), frames);
+    buffer.pop(frames);
 
     for (uint32_t i = 0; i < ramp_frames; ++i) {
       const uint32_t left = mix_ramp_remaining_ - i - 1;
@@ -1074,29 +1109,28 @@ void DpdfnetProcessor::pop_output_packet(DpdfnetProcessResult &result) {
     }
     if (controls_.bypass) {
       std::copy(realtime_.dry_scratch.begin() + ramp_frames,
-                realtime_.dry_scratch.end(), output.begin() + ramp_frames);
+                realtime_.dry_scratch.end(), output + ramp_frames);
     } else if (channel == lfe_channel_) {
       // The enhanced voice stays out of the LFE channel, which keeps only
       // the dry share of its own input.
       if (dry_gain_ != 0.0f) {
-        for (uint32_t frame = ramp_frames; frame < info.frames; ++frame)
+        for (uint32_t frame = ramp_frames; frame < frames; ++frame)
           output[frame] = realtime_.dry_scratch[frame] * dry_gain_;
       } else {
-        std::fill(output.begin() + ramp_frames, output.end(), 0.0f);
+        std::fill(output + ramp_frames, output + frames, 0.0f);
       }
     } else if (dry_gain_ != 0.0f) {
-      for (uint32_t frame = ramp_frames; frame < info.frames; ++frame) {
+      for (uint32_t frame = ramp_frames; frame < frames; ++frame) {
         output[frame] = realtime_.enhanced_scratch[frame] * wet_gain_ +
                         realtime_.dry_scratch[frame] * dry_gain_;
       }
     } else if (wet_gain_ == 1.0f) {
       std::copy(realtime_.enhanced_scratch.begin() + ramp_frames,
-                realtime_.enhanced_scratch.end(), output.begin() + ramp_frames);
+                realtime_.enhanced_scratch.end(), output + ramp_frames);
     } else {
-      for (uint32_t frame = ramp_frames; frame < info.frames; ++frame)
+      for (uint32_t frame = ramp_frames; frame < frames; ++frame)
         output[frame] = realtime_.enhanced_scratch[frame] * wet_gain_;
     }
-    result.data[channel] = output.data();
   }
   mix_ramp_remaining_ -= ramp_frames;
 }
@@ -1118,7 +1152,7 @@ DpdfnetProcessResult DpdfnetProcessor::failure_result(const char *message) {
     resamplers_valid_ = false;
     rate_warning_reported_ = true;
   }
-  reset_audio_state();
+  reset_processing();
 
   DpdfnetProcessResult result;
   result.disposition = DpdfnetDisposition::Passthrough;
@@ -1146,7 +1180,7 @@ DpdfnetProcessResult DpdfnetProcessor::capacity_failure_result(uint32_t frames,
     rate_warning_reported_ = true;
   }
   if (!capacity_recovery_pending_)
-    reset_audio_state();
+    reset_processing();
   capacity_recovery_pending_ = true;
 
   DpdfnetProcessResult result;
@@ -1199,6 +1233,8 @@ DpdfnetProcessResult
 DpdfnetProcessor::process(const DpdfnetAudioPacket &audio) {
   DenormalModeGuard denormal_guard;
   DpdfnetProcessResult result = process_packet(audio);
+  if (audio.frames && result.disposition == DpdfnetDisposition::Passthrough)
+    pass_through(audio, result);
   // A failure in the same callback does not hide the jump: it is reported on
   // the first result with no other event.
   if (discontinuity_pending_ && result.event == DpdfnetEvent::None) {
@@ -1209,28 +1245,69 @@ DpdfnetProcessor::process(const DpdfnetAudioPacket &audio) {
   return result;
 }
 
+void DpdfnetProcessor::pass_through(const DpdfnetAudioPacket &audio,
+                                    DpdfnetProcessResult &result) {
+  if (timestamp_jump(audio.timestamp))
+    reset_audio_state();
+  if (boundary_packets_.empty() &&
+      (!have_timestamp_ || realtime_.dry_buffers[0].empty())) {
+    // Direct audio ends at the next capture boundary, even when the
+    // stream started in passthrough. Do not replay the resampler prefill.
+    if (model_ && sample_rate_ &&
+        sample_rate_ != static_cast<uint32_t>(model_->sample_rate())) {
+      boundary_awaiting_input_ = true;
+      boundary_next_timestamp_ =
+          audio.timestamp + audio.frames * NS_PER_SECOND / sample_rate_;
+    }
+    return;
+  }
+
+  // A callback can return just one packet. Shift the incoming samples
+  // through the existing delay, keeping its tail for the next callback.
+  // For oversized packets, reuse OBS's storage one bounded block at a time.
+  const bool in_place = audio.frames > MAX_AUDIO_PACKET_FRAMES;
+  uint64_t first_timestamp = 0;
+  for (uint32_t offset = 0; offset < audio.frames;) {
+    DpdfnetAudioPacket block = audio;
+    block.frames = std::min(audio.frames - offset, MAX_AUDIO_PACKET_FRAMES);
+    block.timestamp += offset * NS_PER_SECOND / sample_rate_;
+    for (size_t ch = 0; ch < channels_; ++ch)
+      if (block.data[ch])
+        block.data[ch] += offset;
+    if (!push_dry(block)) {
+      reset_audio_state();
+      return;
+    }
+    dry_prefix_ = realtime_.dry_buffers[0].size();
+    pop_output_packet(result, block.frames);
+    if (!emit_boundary_audio(result, block.frames)) {
+      reset_audio_state();
+      return;
+    }
+    if (!offset)
+      first_timestamp = result.timestamp;
+    if (in_place) {
+      for (size_t ch = 0; ch < channels_; ++ch)
+        if (block.data[ch])
+          std::copy_n(result.data[ch], block.frames, block.data[ch]);
+    }
+    offset += block.frames;
+  }
+  have_timestamp_ = true;
+  expected_timestamp_ =
+      audio.timestamp + audio.frames * NS_PER_SECOND / sample_rate_;
+  result.disposition = DpdfnetDisposition::DelayedPassthrough;
+  result.frames = audio.frames;
+  result.timestamp = first_timestamp;
+  if (in_place)
+    result.data = audio.data;
+}
+
 DpdfnetProcessResult
 DpdfnetProcessor::process_packet(const DpdfnetAudioPacket &audio) {
   DpdfnetProcessResult result;
-  if (!audio.frames || !model_ || !stft_ ||
-      disable_reason_ == DpdfnetDisableReason::RepeatedProcessingFailures)
+  if (!audio.frames || !model_ || !stft_)
     return result;
-
-  if (audio.frames > MAX_AUDIO_PACKET_FRAMES)
-    return capacity_failure_result(audio.frames, true);
-
-  if (sample_rate_ != static_cast<uint32_t>(model_->sample_rate()) &&
-      !resample_path_) {
-    clear_boundary_audio();
-    if (!rate_warning_reported_) {
-      result.event = DpdfnetEvent::RateMismatch;
-      std::snprintf(result.message.data(), result.message.size(),
-                    "OBS sample rate is %u Hz but the model is %d Hz",
-                    sample_rate_, model_->sample_rate());
-      rate_warning_reported_ = true;
-    }
-    return result;
-  }
 
   if (boundary_awaiting_input_) {
     const uint64_t diff = audio.timestamp > boundary_next_timestamp_
@@ -1247,6 +1324,23 @@ DpdfnetProcessor::process_packet(const DpdfnetAudioPacket &audio) {
       output_latency_ns_ = 0;
     }
     boundary_awaiting_input_ = false;
+  }
+
+  if (disable_reason_ == DpdfnetDisableReason::RepeatedProcessingFailures)
+    return result;
+  if (audio.frames > MAX_AUDIO_PACKET_FRAMES)
+    return capacity_failure_result(audio.frames, true);
+
+  if (sample_rate_ != static_cast<uint32_t>(model_->sample_rate()) &&
+      !resample_path_) {
+    if (!rate_warning_reported_) {
+      result.event = DpdfnetEvent::RateMismatch;
+      std::snprintf(result.message.data(), result.message.size(),
+                    "OBS sample rate is %u Hz but the model is %d Hz",
+                    sample_rate_, model_->sample_rate());
+      rate_warning_reported_ = true;
+    }
+    return result;
   }
 
   if (timestamp_jump(audio.timestamp)) {
@@ -1281,20 +1375,10 @@ DpdfnetProcessor::process_packet(const DpdfnetAudioPacket &audio) {
       return result;
     }
   }
-  have_timestamp_ = true;
-  expected_timestamp_ =
-      audio.timestamp +
-      static_cast<uint64_t>(static_cast<double>(audio.frames) /
-                            static_cast<double>(sample_rate_) * NS_PER_SECOND);
-
   if (!buffers_can_accept(audio.frames)) {
     return capacity_failure_result(audio.frames, false);
   }
 
-  if (!realtime_.info_queue.try_push(
-          DpdfnetPacketInfo{audio.frames, audio.timestamp})) {
-    return capacity_failure_result(audio.frames, false);
-  }
   if (!push_input(audio))
     return failure_result("input resampling failed");
   capacity_recovery_pending_ = false;
@@ -1311,8 +1395,16 @@ DpdfnetProcessor::process_packet(const DpdfnetAudioPacket &audio) {
     return failure;
   }
 
-  pop_output_packet(result);
-  if (!emit_boundary_audio(result, audio.frames))
+  if (!push_dry(audio))
+    return capacity_failure_result(audio.frames, false);
+  have_timestamp_ = true;
+  expected_timestamp_ =
+      audio.timestamp + audio.frames * NS_PER_SECOND / sample_rate_;
+  pop_output_packet(result, audio.frames);
+  // Pace the saved tail through warmup. When fresh output arrives, drain
+  // any remaining tail so a shorter model delay can take effect.
+  if (!emit_boundary_audio(result, result.frames ? MAX_AUDIO_PACKET_FRAMES
+                                                 : audio.frames))
     return capacity_failure_result(audio.frames, false);
   return result;
 }

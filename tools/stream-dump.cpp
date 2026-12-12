@@ -42,7 +42,7 @@ int main(int argc, char **argv) {
   }
 
   try {
-    const std::vector<float> input = read_f32(argv[2]);
+    std::vector<float> input = read_f32(argv[2]);
     DpdfnetProcessor processor;
     auto model = prepare_dpdfnet_model(argv[1]);
     // The processor owns this model for the rest of the dump.
@@ -81,7 +81,7 @@ int main(int argc, char **argv) {
       const auto result = processor.process(packet);
       if (result.event != DpdfnetEvent::None)
         throw std::runtime_error(result.message.data());
-      if (result.disposition == DpdfnetDisposition::Passthrough)
+      if (result.passed_through())
         throw std::runtime_error("processor unexpectedly passed through");
       const size_t next_hop = processed_hops + result.processed_hops;
       if (snapshots.is_open() && processed_hops / 100 != next_hop / 100) {

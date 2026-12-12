@@ -588,8 +588,7 @@ public:
     packet.frames = audio->frames;
     packet.timestamp = audio->timestamp;
     for (size_t channel = 0; channel < obs_channels; ++channel)
-      packet.data[channel] =
-          reinterpret_cast<const float *>(audio->data[channel]);
+      packet.data[channel] = reinterpret_cast<float *>(audio->data[channel]);
 
     const uint64_t lock_start = os_gettime_ns();
     std::unique_lock<std::mutex> lock(mutex_);
@@ -630,10 +629,8 @@ public:
       realtime_processing_ns += dpdfnet_test_extra_processing_ns.load();
 #endif
     uint64_t realtime_budget_ns = 0;
-    const bool active_processing_result =
-        result.disposition != DpdfnetDisposition::Passthrough;
     const bool guard_observed =
-        measure_model && timing_eligible && active_processing_result;
+        measure_model && timing_eligible && !result.passed_through();
     uint64_t overload_retry_delay_ns = 0;
     // A processor event replaced by an overload trip is still logged.
     DpdfnetEvent displaced_event = DpdfnetEvent::None;
@@ -683,7 +680,7 @@ public:
     struct obs_audio_data *output = audio;
     if (result.disposition == DpdfnetDisposition::Pending) {
       output = nullptr;
-    } else if (result.disposition == DpdfnetDisposition::Processed) {
+    } else if (result.frames) {
       output_audio_ = {};
       output_audio_.frames = result.frames;
       output_audio_.timestamp = result.timestamp;

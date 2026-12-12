@@ -88,7 +88,7 @@ int main(int argc, char **argv) {
       const auto stop = std::chrono::steady_clock::now();
       if (result.event != DpdfnetEvent::None)
         throw std::runtime_error(result.message.data());
-      if (result.disposition == DpdfnetDisposition::Passthrough)
+      if (result.passed_through())
         throw std::runtime_error("benchmark unexpectedly passed audio through");
 
       if (packet_index >= warmup_packets) {

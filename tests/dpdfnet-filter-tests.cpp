@@ -1073,13 +1073,15 @@ void test_direct_callbacks(const std::string &model_path,
             "reset did not clear the processing load");
   }
 
-  std::array<std::vector<float>, 2> oversized_storage = {
-      std::vector<float>(DPDFNET_MAX_REALTIME_PACKET_FRAMES + 1, 0.025f),
-      std::vector<float>(DPDFNET_MAX_REALTIME_PACKET_FRAMES + 1, -0.025f)};
+  constexpr float levels[] = {0.025f, -0.025f};
+  std::array<std::vector<float>, 2> oversized_storage;
   struct obs_audio_data oversized = {};
-  oversized.data[0] = reinterpret_cast<uint8_t *>(oversized_storage[0].data());
-  oversized.data[1] = reinterpret_cast<uint8_t *>(oversized_storage[1].data());
   oversized.frames = DPDFNET_MAX_REALTIME_PACKET_FRAMES + 1;
+  for (size_t ch = 0; ch < oversized_storage.size(); ++ch) {
+    oversized_storage[ch].assign(oversized.frames, levels[ch]);
+    oversized.data[ch] =
+        reinterpret_cast<uint8_t *>(oversized_storage[ch].data());
+  }
   oversized.timestamp =
       steady_start + (8 + steady_packets) * PACKET_DURATION_NS;
   const uint64_t oversized_allocations_before =
@@ -1093,9 +1095,16 @@ void test_direct_callbacks(const std::string &model_path,
         dpdfnet_filter_info.filter_audio(filter.get(), &oversized);
   }
   require(oversized_output && oversized_output->frames == oversized.frames &&
+              oversized_output->timestamp == oversized.timestamp - 50'000'000 &&
               oversized_output->data[0] == oversized.data[0] &&
               oversized_output->data[1] == oversized.data[1],
-          "oversized callback did not fail open with the original audio");
+          "oversized callback did not preserve the delay in place");
+  for (size_t ch = 0; ch < oversized_storage.size(); ++ch) {
+    const auto &plane = oversized_storage[ch];
+    for (size_t i = 0; i < plane.size(); ++i)
+      require(plane[i] == (i < 2400 ? 0.0f : levels[ch]),
+              "oversized callback lost the reset silence or original audio");
+  }
   require(filter_test_instrumentation::callback_allocations.load(
               std::memory_order_relaxed) == oversized_allocations_before,
           "oversized callback allocated on the audio callback");
@@ -1293,12 +1302,21 @@ void test_failure_circuit(const std::filesystem::path &fixtures,
   const auto feed = [&] {
     auto input =
         storage.direct_packet(1000000000ULL + packet++ * PACKET_DURATION_NS);
-    return dpdfnet_filter_info.filter_audio(filter.get(), &input) == &input;
+    auto *output = dpdfnet_filter_info.filter_audio(filter.get(), &input);
+    if (packet == 1)
+      return output == nullptr;
+    return output &&
+           output->timestamp == input.timestamp - PACKET_DURATION_NS &&
+           output->frames == PACKET_FRAMES &&
+           std::equal(storage.left.begin(), storage.left.end(),
+                      reinterpret_cast<float *>(output->data[0])) &&
+           std::equal(storage.right.begin(), storage.right.end(),
+                      reinterpret_cast<float *>(output->data[1]));
   };
 
   // Every second packet completes a hop, and each hop fails.
   for (int packets = 0; packets < 6; ++packets)
-    feed();
+    require(feed(), "repeated failures skipped or changed the original audio");
   require(eventually([&] {
             return logs.contains("processing disabled after repeated failures",
                                  first_line);

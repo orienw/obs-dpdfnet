@@ -352,9 +352,9 @@ void check_packet_drain(const std::string &model_path, uint32_t rate,
       timestamps.push_back(packet.timestamp + i * NS_PER_SECOND / rate - latency);
     sent += frames;
     const auto result = processor.process(packet);
-    require(result.disposition != DpdfnetDisposition::Passthrough &&
-                result.event == DpdfnetEvent::None,
-            "valid packet stream failed open at callback " + std::to_string(index));
+    require(!result.passed_through() && result.event == DpdfnetEvent::None,
+            "valid packet stream failed open at callback " +
+                std::to_string(index));
     if (result.disposition == DpdfnetDisposition::Processed) {
       require(result.frames && result.frames <= DPDFNET_MAX_REALTIME_PACKET_FRAMES,
               "drained output exceeded its realtime buffer");
@@ -441,7 +441,7 @@ void test_packet_size_transitions_with_clock_jitter(
 }
 
 std::vector<float> process_signal(DpdfnetProcessor &processor,
-                                  const std::vector<float> &signal,
+                                  std::vector<float> &signal,
                                   uint64_t start_timestamp = NS_PER_SECOND) {
   const uint32_t sizes[] = {137, 441, 480, 512, 960, 1024};
   std::vector<float> output;
@@ -458,14 +458,14 @@ std::vector<float> process_signal(DpdfnetProcessor &processor,
                                 ? static_cast<uint32_t>(std::min<size_t>(
                                       requested, signal.size() - offset))
                                 : requested;
-    const float *data =
+    float *data =
         offset < signal.size() ? signal.data() + offset : padding.data();
     DpdfnetAudioPacket packet;
     packet.data[0] = data;
     packet.frames = frames;
     packet.timestamp = timestamp;
     const auto result = processor.process(packet);
-    require(result.disposition != DpdfnetDisposition::Passthrough,
+    require(!result.passed_through(),
             "healthy processor unexpectedly passed through");
     if (result.disposition == DpdfnetDisposition::Processed)
       output.insert(output.end(), result.data[0],
@@ -538,8 +538,7 @@ void test_model_delay_alignment(const std::filesystem::path &fixtures) {
                                    std::vector<float> &samples,
                                    std::vector<uint64_t> &timestamps) {
             const auto result = processor.process(packet);
-            require(result.disposition != DpdfnetDisposition::Passthrough,
-                    "delay alignment failed open");
+            require(!result.passed_through(), "delay alignment failed open");
             if (result.disposition == DpdfnetDisposition::Processed) {
               samples.insert(samples.end(), result.data[0],
                              result.data[0] + result.frames);
@@ -790,7 +789,7 @@ void test_extreme_contract_stream(const std::filesystem::path &fixtures) {
     packet.frames = static_cast<uint32_t>(data.size());
     packet.timestamp = timestamp;
     const auto result = processor.process(packet);
-    require(result.disposition != DpdfnetDisposition::Passthrough,
+    require(!result.passed_through(),
             "extreme contract stream reset at its former fixed capacity");
     if (result.disposition == DpdfnetDisposition::Processed) {
       // The first output frame overlaps the zero history before the input.
@@ -835,8 +834,7 @@ void test_capacity_failure_diagnostics(const std::string &model_path) {
   packet.frames = static_cast<uint32_t>(supported.size());
   packet.timestamp += 200'000'000;
   result = native.process(packet);
-  require(result.disposition != DpdfnetDisposition::Passthrough &&
-              !native.state().capacity_recovery_pending,
+  require(!result.passed_through() && !native.state().capacity_recovery_pending,
           "supported packet did not recover the native pipeline");
 
   native.reset_state();
@@ -885,7 +883,7 @@ void test_capacity_failure_diagnostics(const std::string &model_path) {
   packet.frames = static_cast<uint32_t>(resampled_audio.size());
   packet.timestamp += 200'000'000;
   result = resampled.process(packet);
-  require(result.disposition != DpdfnetDisposition::Passthrough &&
+  require(!result.passed_through() &&
               !resampled.state().capacity_recovery_pending,
           "supported packet did not recover the resampled pipeline");
 
@@ -896,6 +894,90 @@ void test_capacity_failure_diagnostics(const std::string &model_path) {
   require(result.resampler_refresh_needed &&
               resampled.state().resampler_refresh_required,
           "later oversized packet did not invalidate used resamplers");
+}
+
+// The right channel carries sample indices through the failure and restart.
+// Bypass keeps inference running and makes every original sample observable.
+void test_failure_timeline(const std::string &model_path, uint32_t rate,
+                           bool oversized) {
+  auto processor = make_processor(model_path, rate, 2);
+  DpdfnetControls controls;
+  controls.bypass = true;
+  processor.set_controls(controls);
+  const auto marker = [](int64_t frame) {
+    return frame < 0 ? 0.0f : static_cast<float>(frame % 997 + 1) / 4096;
+  };
+  int64_t sent = 0, next = 0;
+  bool started = false;
+  int refresh_at = -1;
+  const auto refresh = [&] {
+    if (rate != 48000)
+      processor.replace_resamplers(
+          prepare_dpdfnet_resamplers(rate, 48000, 480));
+  };
+  for (int n = 0; n < 80; ++n) {
+    // A failed rebuild may clear the invalid pair before the next attempt.
+    if (n == 22 && rate != 48000)
+      processor.replace_resamplers({});
+    if (n == refresh_at)
+      refresh();
+    // Fail immediately after a reset and delay the worker while tiny
+    // packets pass through the saved tail.
+    if (oversized && n == 38) {
+      processor.reset_state();
+      refresh();
+    }
+    const bool large = oversized && (n == 0 || n == 20 || n == 21 || n == 38);
+    DpdfnetAudioPacket packet;
+    packet.frames =
+        large ? 2 * DPDFNET_MAX_REALTIME_PACKET_FRAMES + 137 : rate / 100;
+    if (oversized && n > 38 && n < 52)
+      packet.frames = 1;
+    packet.timestamp = NS_PER_SECOND + sent * NS_PER_SECOND / rate;
+    std::vector<float> left(packet.frames), right(packet.frames);
+    for (uint32_t i = 0; i < packet.frames; ++i) {
+      left[i] = oversized ? marker(sent + i) : 0.0f;
+      right[i] = -marker(sent + i);
+    }
+    if (!oversized && n == 20)
+      left[30] = 0.1f; // The faulty model fails only on nonzero input.
+    packet.data[0] = left.data();
+    packet.data[1] = right.data();
+    sent += packet.frames;
+    const auto result = processor.process(packet);
+    if (n == (oversized ? 0 : 20))
+      require(result.event == (oversized ? DpdfnetEvent::OversizedPacket
+                                         : DpdfnetEvent::ProcessingFailure),
+              "test did not trigger the intended fault");
+    if (n == 20)
+      require(result.disposition == DpdfnetDisposition::DelayedPassthrough,
+              "failure did not preserve the queued audio");
+    if (result.resampler_refresh_needed)
+      refresh_at = n == 38 ? 52 : n + 4;
+    if (result.disposition == DpdfnetDisposition::Pending)
+      continue;
+    const bool direct = result.disposition == DpdfnetDisposition::Passthrough;
+    const uint64_t stamp = direct ? packet.timestamp : result.timestamp;
+    const int64_t first = std::llround(
+        (static_cast<int64_t>(stamp) - static_cast<int64_t>(NS_PER_SECOND)) *
+        (rate / 1e9));
+    require(!started || first == next,
+            "failure skipped or repeated audio at packet " + std::to_string(n) +
+                " by " + std::to_string(first - next) + " frames");
+    started = true;
+    const auto frames = direct ? packet.frames : result.frames;
+    const float *samples = direct ? right.data() : result.data[1];
+    for (uint32_t i = 0; i < frames; ++i)
+      require(samples[i] == -marker(first + i),
+              "failure changed or reordered dry audio");
+    next = first + frames;
+  }
+  require(started && sent - next < rate / 10 &&
+              !processor.state().capacity_failures &&
+              !processor.state().resampler_refresh_required &&
+              !processor.state().processing_disabled &&
+              (rate == 48000 || processor.state().resampling),
+          "failed stream never caught up");
 }
 
 void test_capacity_invariant_diagnostic(const std::string &model_path) {
@@ -999,8 +1081,7 @@ void test_overload_pause_continuity(const std::filesystem::path &fixtures) {
                                std::vector<float> &samples,
                                std::vector<uint64_t> &timestamps) {
         const auto result = processor.process(packet);
-        require(result.disposition != DpdfnetDisposition::Passthrough &&
-                    result.event == DpdfnetEvent::None,
+        require(!result.passed_through() && result.event == DpdfnetEvent::None,
                 "overload pause left the delay-matched pipeline");
         if (result.disposition == DpdfnetDisposition::Processed) {
           samples.insert(samples.end(), result.data[0],
@@ -1032,7 +1113,7 @@ struct FadeRun {
 // stream must stay delay-matched: Pending only during startup, then one
 // contiguous, finite 480-frame packet out per packet in, so a test cannot
 // pass on audio from before the transition it checks.
-FadeRun run_fade(DpdfnetProcessor &processor, const std::vector<float> &input,
+FadeRun run_fade(DpdfnetProcessor &processor, std::vector<float> &input,
                  uint64_t pause_at, uint64_t resume_at) {
   FadeRun run;
   bool started = false;
@@ -1051,8 +1132,7 @@ FadeRun run_fade(DpdfnetProcessor &processor, const std::vector<float> &input,
     packet.timestamp = NS_PER_SECOND + index * 10'000'000;
     const auto result = processor.process(packet);
     const std::string at = " at packet " + std::to_string(index);
-    require(result.disposition != DpdfnetDisposition::Passthrough &&
-                result.event == DpdfnetEvent::None,
+    require(!result.passed_through() && result.event == DpdfnetEvent::None,
             "fade test left the delay-matched pipeline" + at);
     run.inference.push_back(result.inference_hops);
     if (result.disposition == DpdfnetDisposition::Pending) {
@@ -1262,7 +1342,7 @@ void test_overload_pause_during_startup(const std::filesystem::path &fixtures) {
 // A pause runs the model only while its output can still be heard, then stops
 // it, and a resume from a full pause restarts it on every hop.
 void test_overload_fade_out_inference(const std::filesystem::path &fixtures) {
-  const std::vector<float> input(200 * 480, 0.01f);
+  std::vector<float> input(200 * 480, 0.01f);
   struct Setting {
     const char *name;
     bool bypass;
@@ -1360,7 +1440,7 @@ void test_overload_fade_model_residual(const std::filesystem::path &fixtures) {
   DpdfnetControls controls;
   controls.attenuation_limit_db = 50.0;
   processor.set_controls(controls);
-  const std::vector<float> silence(300 * 480, 0.0f);
+  std::vector<float> silence(300 * 480, 0.0f);
   const auto output = run_fade(processor, silence, 100, 200).output;
   std::vector<double> levels;
   for (size_t block = 0; (block + 1) * 480 <= output.size(); ++block) {
@@ -1394,7 +1474,8 @@ void test_overload_fade_waveform(const std::filesystem::path &fixtures) {
   DpdfnetControls controls;
   controls.attenuation_limit_db = 50.0;
   processor.set_controls(controls);
-  const auto output = run_fade(processor, tone(300, 0.1f), 100, 200).output;
+  auto input = tone(300, 0.1f);
+  const auto output = run_fade(processor, input, 100, 200).output;
   float steady_step = 0.0f;
   for (size_t i = 60 * 480; i < 90 * 480; ++i)
     steady_step = std::max(steady_step, std::fabs(output[i] - output[i - 1]));
@@ -1419,8 +1500,7 @@ void test_overload_pause_skips_model(const std::filesystem::path &fixtures) {
     packet.data[0] = index < 6 ? silence.data() : data.data();
     packet.timestamp = NS_PER_SECOND + index * 20'000'000;
     const auto result = processor.process(packet);
-    require(result.disposition != DpdfnetDisposition::Passthrough &&
-                result.event == DpdfnetEvent::None,
+    require(!result.passed_through() && result.event == DpdfnetEvent::None,
             "overload pause ran the model after its fade-out");
     // Output lags the input by a packet and a hop, and the switch from
     // silence fades in through overlap-add.
@@ -1579,7 +1659,7 @@ void test_resampled_stream(const std::filesystem::path &fixtures,
     packet.frames = packet_frames;
     packet.timestamp = timestamp;
     const auto result = processor.process(packet);
-    require(result.disposition != DpdfnetDisposition::Passthrough,
+    require(!result.passed_through(),
             "resampled path passed through despite active resamplers");
     if (result.disposition == DpdfnetDisposition::Processed) {
       ++processed;
@@ -1660,14 +1740,26 @@ void test_resampled_timestamp_refresh(const std::string &model_path,
   require(!transitioned.state().resampler_refresh_required,
           "fresh resamplers did not clear the refresh request");
 
-  DpdfnetProcessor fresh = make_processor(model_path, sample_rate);
-  uint64_t timestamp = packet.timestamp + packet_ns;
+  // The packet at the jump has already gone through unprocessed. Start the
+  // reference with the same passthrough, but no pre-jump audio or model state.
+  DpdfnetProcessor fresh;
+  fresh.set_format(sample_rate, 1);
+  fresh.replace_model(prepare_dpdfnet_model(model_path));
+  require(fresh.process(packet).disposition == DpdfnetDisposition::Passthrough,
+          "fresh processor did not start in passthrough");
+  fresh.replace_resamplers(prepare_dpdfnet_resamplers(
+      sample_rate, state.model_rate, state.hop_size));
+  const uint64_t first_after_jump = packet.timestamp + packet_ns;
+  uint64_t timestamp = first_after_jump;
   size_t compared = 0;
   for (size_t index = 0; index < 12; ++index) {
     packet.timestamp = timestamp;
     const auto result = transitioned.process(packet);
     require(result.event != DpdfnetEvent::TimestampDiscontinuity,
             "resampled timestamp jump was reported twice");
+    if (!compared && result.frames)
+      require(result.timestamp == first_after_jump,
+              "resampler prefill repeated the end of a passed-through packet");
     compared += compare_results(result, fresh.process(packet));
     timestamp += packet_ns;
   }
@@ -1929,8 +2021,7 @@ void test_cold_handoff(const std::filesystem::path &fixtures, uint32_t rate,
     }
     sent += packet.frames;
     const auto result = processor.process(packet);
-    require(result.disposition != DpdfnetDisposition::Passthrough &&
-                result.event == DpdfnetEvent::None,
+    require(!result.passed_through() && result.event == DpdfnetEvent::None,
             "cold handoff failed open");
     if (!result.frames)
       continue;
@@ -2070,7 +2161,7 @@ void test_bypass_keeps_model_warm(const std::string &model_path) {
   bypass.bypass = true;
   bypassed.set_controls(bypass);
 
-  const std::vector<float> signal = make_signal(48000, 2);
+  std::vector<float> signal = make_signal(48000, 2);
   constexpr uint32_t frames = 480;
   size_t compared_bypassed = 0;
   size_t compared_after = 0;
@@ -2119,7 +2210,7 @@ void test_signal_integrity(const std::string &model_path) {
   processor.set_controls(controls);
 
   for (int kind = 0; kind < 6; ++kind) {
-    const auto signal = make_signal(48000, kind);
+    auto signal = make_signal(48000, kind);
     processor.reset_state();
     const auto first = process_signal(processor, signal);
     processor.reset_state();
@@ -2215,7 +2306,7 @@ void test_failure_count_recovery(const std::filesystem::path &fixtures) {
   DpdfnetAudioPacket packet;
   packet.frames = 960;
   uint64_t index = 0;
-  const auto feed = [&](const std::vector<float> &data) {
+  const auto feed = [&](std::vector<float> &data) {
     packet.data[0] = data.data();
     packet.timestamp = NS_PER_SECOND + index++ * 20'000'000;
     return processor.process(packet);
@@ -2246,7 +2337,7 @@ void test_spaced_failures_open_circuit(const std::filesystem::path &fixtures) {
   DpdfnetAudioPacket packet;
   packet.frames = 960;
   uint64_t index = 0;
-  const auto feed = [&](const std::vector<float> &data) {
+  const auto feed = [&](std::vector<float> &data) {
     packet.data[0] = data.data();
     packet.timestamp = NS_PER_SECOND + index++ * 20'000'000;
     return processor.process(packet);
@@ -2276,7 +2367,7 @@ void test_paused_hops_do_not_clear_failures(
   DpdfnetAudioPacket packet;
   packet.frames = 960;
   uint64_t index = 0;
-  const auto feed = [&](const std::vector<float> &data) {
+  const auto feed = [&](std::vector<float> &data) {
     packet.data[0] = data.data();
     packet.timestamp = NS_PER_SECOND + index++ * 20'000'000;
     return processor.process(packet);
@@ -2308,7 +2399,7 @@ void test_recovery_counts_each_hop(const std::filesystem::path &fixtures) {
   DpdfnetAudioPacket packet;
   packet.frames = 960;
   uint64_t index = 0;
-  const auto feed = [&](const std::vector<float> &data) {
+  const auto feed = [&](std::vector<float> &data) {
     packet.data[0] = data.data();
     packet.timestamp = NS_PER_SECOND + index++ * 20'000'000;
     return processor.process(packet);
@@ -2340,7 +2431,7 @@ void test_overload_keeps_failure_history(
   DpdfnetAudioPacket packet;
   packet.frames = 960;
   uint64_t index = 0;
-  const auto feed = [&](const std::vector<float> &data) {
+  const auto feed = [&](std::vector<float> &data) {
     packet.data[0] = data.data();
     packet.timestamp = NS_PER_SECOND + index++ * 20'000'000;
     return processor.process(packet);
@@ -2430,7 +2521,10 @@ void test_output_check_on_silent_input(const std::filesystem::path &fixtures) {
   packet.timestamp += 20'000'000;
   const auto result = loud.process(packet);
   require(result.event == DpdfnetEvent::ProcessingFailure &&
-              result.disposition == DpdfnetDisposition::Passthrough &&
+              result.disposition == DpdfnetDisposition::DelayedPassthrough &&
+              result.timestamp == NS_PER_SECOND + 10'000'000 &&
+              result.frames == silence.size() &&
+              std::equal(silence.begin(), silence.end(), result.data[0]) &&
               std::string(result.message.data()).find("exceeded its input") !=
                   std::string::npos,
           "loud output on silent input was not refused");
@@ -2591,6 +2685,16 @@ int main(int argc, char **argv) {
       run_test("capacity invariant diagnostic",
                [&] { test_capacity_invariant_diagnostic(low_cpu_model); }) &&
       passed;
+  const auto faulty =
+      (fixtures / "runtime_nonfinite_spectrum_output.onnx").string();
+  for (uint32_t rate : {48000, 44100, 96000}) {
+    passed = run_test("inference failure timeline",
+                      [&] { test_failure_timeline(faulty, rate, false); }) &&
+             passed;
+    passed = run_test("oversized packet timeline",
+                      [&] { test_failure_timeline(low_cpu_model, rate, true); }) &&
+             passed;
+  }
   passed = run_test("realtime overload disable",
                     [&] { test_realtime_overload_disable(low_cpu_model); }) &&
            passed;

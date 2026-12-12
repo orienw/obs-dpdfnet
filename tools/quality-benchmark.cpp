@@ -216,8 +216,7 @@ double si_sdr(const std::vector<float> &estimate,
 }
 
 std::vector<float> process(const std::string &model_path,
-                           DpdfnetBackend backend,
-                           const std::vector<float> &input) {
+                           DpdfnetBackend backend, std::vector<float> &input) {
   DpdfnetProcessor processor;
   processor.set_format(kSampleRate, 1);
   auto model = prepare_dpdfnet_model(model_path, backend);
@@ -256,7 +255,7 @@ std::vector<float> process(const std::string &model_path,
     const auto result = processor.process(packet);
     if (result.event != DpdfnetEvent::None)
       throw std::runtime_error(result.message.data());
-    if (result.disposition == DpdfnetDisposition::Passthrough)
+    if (result.passed_through())
       throw std::runtime_error("quality processor unexpectedly passed through");
     if (result.disposition == DpdfnetDisposition::Processed) {
       const size_t skip = std::min<size_t>(skip_output_frames, result.frames);

@@ -114,12 +114,18 @@ struct DpdfnetControls {
 };
 
 struct DpdfnetAudioPacket {
-  std::array<const float *, DPDFNET_MAX_AUDIO_PLANES> data = {};
+  // Oversized packets use OBS's planes to return the delayed original audio.
+  std::array<float *, DPDFNET_MAX_AUDIO_PLANES> data = {};
   uint32_t frames = 0;
   uint64_t timestamp = 0;
 };
 
-enum class DpdfnetDisposition { Passthrough, Pending, Processed };
+enum class DpdfnetDisposition {
+  Passthrough, // Return the original packet.
+  Pending,
+  Processed,
+  DelayedPassthrough // Return original samples at their queued timestamps.
+};
 enum class DpdfnetEvent {
   None,
   RateMismatch,
@@ -141,6 +147,11 @@ enum class DpdfnetDisableReason {
 };
 
 struct DpdfnetProcessResult {
+  bool passed_through() const {
+    return disposition == DpdfnetDisposition::Passthrough ||
+           disposition == DpdfnetDisposition::DelayedPassthrough;
+  }
+
   DpdfnetDisposition disposition = DpdfnetDisposition::Passthrough;
   DpdfnetEvent event = DpdfnetEvent::None;
   std::array<float *, DPDFNET_MAX_AUDIO_PLANES> data = {};
@@ -254,9 +265,10 @@ private:
   static constexpr uint64_t MAX_TIMESTAMP_DEVIATION_NS = 70000000ULL;
 
   void reset_audio_state(bool keep_boundary = false);
+  void reset_processing();
   void save_pending_audio(DpdfnetBoundaryStorage *spare);
   void clear_boundary_audio();
-  bool emit_boundary_audio(DpdfnetProcessResult &result, uint32_t input_frames);
+  bool emit_boundary_audio(DpdfnetProcessResult &result, uint32_t limit);
   void start_model_bridge();
   void recompute_mix();
   void recompute_path();
@@ -268,9 +280,12 @@ private:
   size_t to_native_frames(size_t model_frames) const;
   DpdfnetProcessResult process_packet(const DpdfnetAudioPacket &audio);
   bool push_input(const DpdfnetAudioPacket &audio);
+  bool push_dry(const DpdfnetAudioPacket &audio);
+  void pass_through(const DpdfnetAudioPacket &audio,
+                    DpdfnetProcessResult &result);
   void process_available_hops(DpdfnetProcessResult &result);
   void count_clean_hop();
-  void pop_output_packet(DpdfnetProcessResult &result);
+  void pop_output_packet(DpdfnetProcessResult &result, uint32_t input_frames);
   DpdfnetProcessResult failure_result(const char *message);
   DpdfnetProcessResult capacity_failure_result(uint32_t frames, bool oversized);
 
@@ -299,6 +314,8 @@ private:
   bool have_timestamp_ = false;
   uint64_t output_latency_ns_ = 0;
   uint32_t output_packet_offset_ = 0;
+  // Original samples ahead of the restarted model's first output.
+  size_t dry_prefix_ = 0;
   size_t noisy_history_offset_ = 0;
   int warmup_hops_ = 0;
   int bridge_hops_ = 0;
