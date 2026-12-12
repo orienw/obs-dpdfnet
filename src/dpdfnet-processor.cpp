@@ -1055,9 +1055,10 @@ void DpdfnetProcessor::pop_output_packet(DpdfnetProcessResult &result,
   }
   // Pace queued original audio through warmup. Once the model produces
   // output, a single packet can contain the last dry and first wet samples.
-  const size_t wet = realtime_.output_mono.size();
-  const auto available = static_cast<uint32_t>(std::min<size_t>(
-      dry_prefix_ + wet, wet ? MAX_AUDIO_PACKET_FRAMES : input_frames));
+  const size_t wet_frames = realtime_.output_mono.size();
+  const auto available = static_cast<uint32_t>(
+      std::min<size_t>(dry_prefix_ + wet_frames,
+                       wet_frames ? MAX_AUDIO_PACKET_FRAMES : input_frames));
   if (!available || realtime_.info_queue.empty() ||
       !dry_buffers_have_frames(available)) {
     result.disposition = DpdfnetDisposition::Pending;
