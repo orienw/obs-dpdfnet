@@ -79,7 +79,7 @@ shasum -a 256 obs-dpdfnet-<version>-macos-arm64.zip
 | **Suppression limit** | Maximum noise removed. Start at 24–30 dB and raise only if room noise is still obvious while you speak. 40 dB is aggressive; 60 dB is a diagnostic extreme. |
 | **Mix** | Blend of enhanced and original audio (`100%` = enhanced only). |
 | **Output gain** | Gain after the blend. Start at `0 dB`; positive values can clip. |
-| **Bypass** | Passes original audio at the same delay while keeping the model running for A/B comparison. To stop CPU use, disable the filter in OBS instead. |
+| **Bypass** | Use this for live comparisons. It keeps the model running and the original audio in sync. Disabling the filter in OBS stops its CPU use, but doing so during a stream or recording can move your mic about 50 ms ahead of video. |
 | **Reset processing** | Restarts processing if paused or turned off, and clears model state, fault counters, and timing. |
 
 ## Behavior and diagnostics
