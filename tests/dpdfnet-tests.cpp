@@ -1008,6 +1008,111 @@ void test_failure_timeline(const std::string &model_path, uint32_t rate,
           "failed stream never caught up");
 }
 
+// After a fault the queue can contain both original audio already due to
+// play and newer input that should go silent on a cold change.
+void test_change_during_recovery(const std::filesystem::path &fixtures) {
+  for (int change = 0; change < 3; ++change) {
+    auto processor = make_processor(
+        (fixtures / "valid_delayed_identity.onnx").string(), 48000, 2);
+    constexpr uint32_t large = DPDFNET_MAX_REALTIME_PACKET_FRAMES + 1;
+    std::vector<float> left(large, 0.125f), right(large, -0.25f);
+    DpdfnetAudioPacket packet;
+    packet.data[0] = left.data();
+    packet.data[1] = right.data();
+    packet.timestamp = NS_PER_SECOND;
+    const auto feed = [&](uint32_t frames) {
+      packet.frames = frames;
+      const auto result = processor.process(packet);
+      packet.timestamp += frames * NS_PER_SECOND / 48000;
+      return result;
+    };
+    for (int i = 0; i < 10; ++i)
+      feed(480);
+    require(feed(large).event == DpdfnetEvent::OversizedPacket,
+            "oversized packet did not start recovery");
+    // Let 20 ms of the 50 ms original audio play before the change.
+    feed(480);
+    feed(480);
+    if (change == 0) {
+      processor.reset_state();
+    } else if (change == 1) {
+      DpdfnetControls controls;
+      controls.input_channel = 1;
+      processor.set_controls(controls);
+    } else {
+      processor.replace_model(
+          prepare_dpdfnet_model((fixtures / "valid_identity.onnx").string()));
+    }
+    size_t checked = 0;
+    for (int i = 0; i < 5 && checked < 2400; ++i) {
+      const auto result = feed(480);
+      for (uint32_t j = 0; j < result.frames && checked < 2400;
+           ++j, ++checked) {
+        const bool original = checked < 1440;
+        require(result.data[0][j] == (original ? 0.125f : 0.0f) &&
+                    result.data[1][j] == (original ? -0.25f : 0.0f),
+                "change silenced queued passthrough or leaked later input");
+      }
+    }
+    require(checked == 2400, "change failed to drain the saved audio");
+  }
+}
+
+// Mix an identity model into both channels. The silent right input makes
+// the processed half observable even if the original audio is correct.
+void test_wet_recovery(const std::filesystem::path &fixtures, uint32_t rate) {
+  auto processor = make_processor(
+      (fixtures / "valid_delayed_identity.onnx").string(), rate, 2);
+  DpdfnetControls controls;
+  controls.wet_mix = 0.5;
+  processor.set_controls(controls);
+  const auto signal = [rate](uint64_t frame) {
+    const double t = static_cast<double>(frame) / rate;
+    return static_cast<float>(0.2 * std::sin(2 * kPi * 997 * t) +
+                              0.1 * std::sin(2 * kPi * 2731 * t));
+  };
+  uint64_t sent = 0, restart = 0;
+  size_t checked = 0;
+  for (int n = 0; n < 40; ++n) {
+    if (n == 13 && rate != 48000)
+      processor.replace_resamplers(
+          prepare_dpdfnet_resamplers(rate, 48000, 480));
+    if (n == (rate == 48000 ? 11 : 13))
+      restart = sent;
+    DpdfnetAudioPacket packet;
+    packet.frames =
+        n == 10 ? DPDFNET_MAX_REALTIME_PACKET_FRAMES + 1 : rate / 100;
+    packet.timestamp = NS_PER_SECOND + sent * NS_PER_SECOND / rate;
+    std::vector<float> left(packet.frames), right(packet.frames);
+    for (uint32_t i = 0; i < packet.frames; ++i)
+      left[i] = signal(sent + i);
+    packet.data[0] = left.data();
+    packet.data[1] = right.data();
+    sent += packet.frames;
+    const auto result = processor.process(packet);
+    if (n == 10)
+      require(result.event == DpdfnetEvent::OversizedPacket &&
+                  result.resampler_refresh_needed == (rate != 48000),
+              "oversized packet did not trigger the expected recovery");
+    if (!restart || !result.frames)
+      continue;
+    const uint64_t first =
+        std::llround((result.timestamp - NS_PER_SECOND) * (rate / 1e9));
+    // Allow the STFT and resamplers to settle.
+    for (uint32_t i = 0; i < result.frames; ++i) {
+      const uint64_t frame = first + i;
+      if (frame < restart + rate / 50)
+        continue;
+      const float expected = signal(frame);
+      require(nearly_equal(result.data[0][i], expected, 1e-3f) &&
+                  nearly_equal(result.data[1][i], 0.5f * expected, 1e-3f),
+              "recovered mix is out of sync at " + std::to_string(rate) + " Hz");
+      ++checked;
+    }
+  }
+  require(checked >= rate / 10, "too little processed audio after recovery");
+}
+
 void test_capacity_invariant_diagnostic(const std::string &model_path) {
   DpdfnetProcessor processor;
   processor.set_format(48000, 1);
@@ -2716,6 +2821,9 @@ int main(int argc, char **argv) {
   passed = run_test("non-finite microphone samples",
                     [&] { test_nonfinite_input(fixtures); }) &&
            passed;
+  passed = run_test("settings changes during recovery",
+                    [&] { test_change_during_recovery(fixtures); }) &&
+           passed;
   const auto faulty =
       (fixtures / "runtime_nonfinite_spectrum_output.onnx").string();
   for (uint32_t rate : {48000, 44100, 96000}) {
@@ -2724,6 +2832,9 @@ int main(int argc, char **argv) {
              passed;
     passed = run_test("oversized packet timeline",
                       [&] { test_failure_timeline(low_cpu_model, rate, true); }) &&
+             passed;
+    passed = run_test("processed mix after recovery",
+                      [&] { test_wet_recovery(fixtures, rate); }) &&
              passed;
   }
   passed = run_test("realtime overload disable",

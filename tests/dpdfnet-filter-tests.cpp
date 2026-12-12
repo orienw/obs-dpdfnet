@@ -1299,7 +1299,7 @@ void test_failure_circuit(const std::filesystem::path &fixtures,
   DirectFilter filter(settings, source);
   PacketStorage storage;
   uint64_t packet = 0;
-  const auto feed = [&] {
+  const auto feed = [&](const PacketStorage &expected) {
     auto input =
         storage.direct_packet(1000000000ULL + packet++ * PACKET_DURATION_NS);
     auto *output = dpdfnet_filter_info.filter_audio(filter.get(), &input);
@@ -1308,15 +1308,15 @@ void test_failure_circuit(const std::filesystem::path &fixtures,
     return output &&
            output->timestamp == input.timestamp - PACKET_DURATION_NS &&
            output->frames == PACKET_FRAMES &&
-           std::equal(storage.left.begin(), storage.left.end(),
+           std::equal(expected.left.begin(), expected.left.end(),
                       reinterpret_cast<float *>(output->data[0])) &&
-           std::equal(storage.right.begin(), storage.right.end(),
+           std::equal(expected.right.begin(), expected.right.end(),
                       reinterpret_cast<float *>(output->data[1]));
   };
 
   // Every second packet completes a hop, and each hop fails.
   for (int packets = 0; packets < 6; ++packets)
-    require(feed(), "repeated failures skipped or changed the original audio");
+    require(feed(storage), "repeated failures skipped or changed the original audio");
   require(eventually([&] {
             return logs.contains("processing disabled after repeated failures",
                                  first_line);
@@ -1325,7 +1325,7 @@ void test_failure_circuit(const std::filesystem::path &fixtures,
   require(eventually([&] { return property_updates.load() > 0; }),
           "disabled processing did not refresh properties");
   for (int packets = 0; packets < 4; ++packets)
-    require(feed(), "disabled processing did not pass audio through");
+    require(feed(storage), "disabled processing did not pass audio through");
 
   ObsProperties properties(dpdfnet_filter_info.get_properties(filter.get()));
   const auto summary = [&] {
@@ -1342,10 +1342,12 @@ void test_failure_circuit(const std::filesystem::path &fixtures,
           "Reset processing failed");
   require(summary().rfind("Active\n", 0) == 0,
           "Reset did not close the failure circuit");
+  const auto queued = storage;
   storage.left.fill(0);
   storage.right.fill(0);
+  require(feed(queued), "Reset silenced the last packet of original audio");
   for (int packets = 0; packets < 10; ++packets)
-    feed();
+    require(feed(storage), "Reset did not resume processing the new input");
   ObsProperties after(dpdfnet_filter_info.get_properties(filter.get()));
   require(std::string(obs_property_description(
                           obs_properties_get(after, "status_summary")))

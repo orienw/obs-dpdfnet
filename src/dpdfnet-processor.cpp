@@ -668,13 +668,18 @@ void DpdfnetProcessor::save_pending_audio(DpdfnetBoundaryStorage *spare) {
   }
   for (size_t ch = 0; ch < channels_; ++ch) {
     auto &dry = realtime_.dry_buffers[ch];
+    // A fault already committed the prefix to passthrough. Only silence
+    // the newer input whose processing this change interrupts.
+    size_t keep = controls_.bypass ? pending : dry_prefix_;
     while (!dry.empty()) {
-      const auto count = std::min<size_t>(dry.size(), MAX_AUDIO_PACKET_FRAMES);
+      const auto count =
+          std::min<size_t>(keep ? keep : dry.size(), MAX_AUDIO_PACKET_FRAMES);
       const float *samples = realtime_.zero_scratch.data();
-      if (controls_.bypass) {
+      if (keep) {
         realtime_.dry_scratch.resize(count);
         dry.peek(realtime_.dry_scratch.data(), count);
         samples = realtime_.dry_scratch.data();
+        keep -= count;
       }
       boundary_audio_[ch].push_reserved(samples, count);
       dry.pop(count);
