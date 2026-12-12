@@ -6,6 +6,10 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      published_zip_sha256:
+        description: Optional SHA-256 of the published Windows ZIP to package without rebuilding its DLLs
+        type: string
 
 permissions:
   contents: read
@@ -246,14 +250,34 @@ jobs:
           name: processor-benchmark
           path: build/processor-benchmark.txt
 
-      - name: Package release candidate
-        if: github.event_name != 'pull_request'
+      - name: Set up Inno Setup
+        run: |
+          $setup = "innosetup-7.1.1-x64.exe"
+          ./scripts/download-archive.ps1 `
+            -Uri "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/$setup" `
+            -OutFile "third_party/$setup" `
+            -Sha256 "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0"
+          $process = Start-Process "third_party/$setup" -Wait -PassThru `
+            -ArgumentList '/CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS', "/DIR=`"$PWD\third_party\inno`""
+          if ($process.ExitCode) { throw "Inno Setup installation failed: $($process.ExitCode)" }
+
+      - name: Package and test the Windows installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED_ZIP_SHA256: ${{ inputs.published_zip_sha256 }}
+        run: |
+          ./scripts/release-windows.ps1 build -Iscc "$PWD\third_party\inno\ISCC.exe" `
+            -PublishedZipSha256 $env:PUBLISHED_ZIP_SHA256
+          Expand-Archive build/obs-dpdfnet-*-windows-x64.zip unpacked
+          ./tests/windows-installer-tests.ps1
+
+      # Only the new build has matching PDBs on this runner.
+      - name: Check the release ZIP and symbols
+        if: github.event_name != 'pull_request' && !inputs.published_zip_sha256
         run: |
           . ./scripts/dependency-versions.ps1
-          ./scripts/release-windows.ps1 build
           # The notes name the versions this job pins, and the plugin in the
           # zip loads from a folder that holds nothing else.
-          Expand-Archive build/obs-dpdfnet-*-windows-x64.zip unpacked
           $version = (Get-Content -Raw VERSION).Trim()
           $sourceRef = git tag --points-at HEAD --list "v$version"
           if (!$sourceRef) { $sourceRef = $env:GITHUB_SHA }
@@ -311,7 +335,9 @@ jobs:
         with:
           name: windows-release
           if-no-files-found: error
-          path: build/obs-dpdfnet-*-windows-x64.zip
+          path: |
+            build/obs-dpdfnet-*-windows-x64.zip
+            build/obs-dpdfnet-*-windows-x64-setup.exe
 
       - name: Upload tagged symbols
         if: startsWith(github.ref, 'refs/tags/v')
@@ -329,7 +355,7 @@ jobs:
   # Releasing: set the version in VERSION, push that commit to main, then
   #   git tag -a v<version> -m "obs-dpdfnet <version>" && git push origin v<version>
   # build-and-test and macos build and test the tag, and this job turns their
-  # zips into a draft release. Write the release notes in the draft and
+  # artifacts into a draft release. Write the release notes in the draft and
   # publish it. If this job refuses the tag, delete the tag locally and on
   # GitHub, fix the problem, and tag again.
   release:
@@ -352,8 +378,9 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           zip="build/obs-dpdfnet-$version-windows-x64.zip"
+          setup="build/obs-dpdfnet-$version-windows-x64-setup.exe"
           mac_zip="build/obs-dpdfnet-$version-macos-arm64.zip"
-          if [ ! -f "$zip" ] || [ ! -f "$mac_zip" ]; then
+          if [ ! -f "$zip" ] || [ ! -f "$setup" ] || [ ! -f "$mac_zip" ]; then
             echo "::error::$GITHUB_REF_NAME does not match the version in VERSION"
             exit 1
           fi
@@ -366,7 +393,7 @@ jobs:
           if [[ "$version" == 0.* || "$version" == *[a-zA-Z-]* ]]; then
             prerelease=(--prerelease)
           fi
-          # One symbols archive, so each system's name is on only one download.
+          # Keep debug symbols separate from the plugin downloads.
           symbols="$PWD/build/obs-dpdfnet-$version-debug-symbols.zip"
           mkdir -p symbols/windows-x64 symbols/macos-arm64
           unzip -q "build/obs-dpdfnet-$version-windows-x64-symbols.zip" -d symbols/windows-x64
@@ -377,4 +404,4 @@ jobs:
             --draft "${prerelease[@]}" \
             --title "$version" \
             --notes "[Plugin source]($repo_url/tree/$GITHUB_REF_NAME) and [pinned third-party sources]($repo_url/blob/$GITHUB_REF_NAME/THIRD_PARTY.md)." \
-            "$zip" "$mac_zip" "$symbols"
+            "$setup" "$zip" "$mac_zip" "$symbols"

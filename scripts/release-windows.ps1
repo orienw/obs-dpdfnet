@@ -1,18 +1,19 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# Windows release artifact staging: build -> install -> zip.
+# Windows release artifact staging: build -> install -> zip and installer.
 #
-# CI runs this for every push to main and every release tag, after the build
-# and tests; the release job in .github/workflows/windows.yml publishes its
-# output. Run it locally to check a release build before tagging.
+# The release job in .github/workflows/windows.yml publishes both artifacts.
+# Run this locally to check a release build before tagging.
 #
-#   .\scripts\release-windows.ps1 <build-dir>
+#   .\scripts\release-windows.ps1 <build-dir> [-Iscc <Inno Setup 7 compiler>]
 #
 # The build directory must be configured with cmake/windows and the default
 # install destinations, as BUILDING.md describes.
 
 param(
-    [Parameter(Mandatory = $true)][string]$BuildDir
+    [Parameter(Mandatory = $true)][string]$BuildDir,
+    [string]$Iscc = "ISCC.exe",
+    [string]$PublishedZipSha256
 )
 
 $ErrorActionPreference = "Stop"
@@ -51,6 +52,7 @@ $SourceDir = Get-Cached "CMAKE_HOME_DIRECTORY"
 $Version = (Get-Content -Raw -LiteralPath (Join-Path $SourceDir "VERSION")).Trim()
 $SourceUrl = cmake "-DSOURCE_DIR=$SourceDir" "-DVERSION=$Version" -P "$PSScriptRoot/release-source.cmake"
 if ($LASTEXITCODE -ne 0) { throw "Could not identify the plugin source in $SourceDir" }
+$SourceNotes = "Plugin source: $SourceUrl"
 
 # The notes describe what the build used, not what the repository pins.
 $ObsConfig = Get-Content -Raw -LiteralPath "$ObsSource\libobs\obs-config.h"
@@ -64,11 +66,21 @@ $ObsVersion = $ObsApi -join "."
 # OBS compares only major.minor, so the zip runs on this OBS or any later one.
 $ObsMajorMinor = "$($ObsApi[0]).$($ObsApi[1])"
 
-# A fresh directory, so nothing from an earlier run can enter the zip.
+$Zip = Join-Path $BuildDir "obs-dpdfnet-$Version-windows-x64.zip"
+# A fresh directory, so both artifacts contain exactly the same plugin files.
 $Staging = Join-Path ([System.IO.Path]::GetTempPath()) ("obs-dpdfnet-release-" + [guid]::NewGuid().ToString("N"))
 try {
-    cmake --install $BuildDir --config Release --prefix $Staging
-    if ($LASTEXITCODE -ne 0) { throw "The install failed" }
+    if ($PublishedZipSha256) {
+        # An installer added after release must match the published DLLs and PDBs.
+        gh release download "v$Version" --repo orienw/obs-dpdfnet --pattern (Split-Path $Zip -Leaf) --dir $BuildDir
+        if ($LASTEXITCODE -ne 0) { throw "Could not download the published Windows ZIP" }
+        if ((Get-FileHash -LiteralPath $Zip).Hash -ne $PublishedZipSha256) { throw "Published ZIP hash mismatch" }
+        Expand-Archive -LiteralPath $Zip -DestinationPath $Staging
+        $SourceNotes = "Plugin source: https://github.com/orienw/obs-dpdfnet/tree/v$Version`nInstaller source: $SourceUrl"
+    } else {
+        cmake --install $BuildDir --config Release --prefix $Staging
+        if ($LASTEXITCODE -ne 0) { throw "The install failed" }
+    }
 
     $Runtime = Join-Path $Staging "obs-dpdfnet\bin\64bit\onnxruntime_dpdfnet.dll"
     if (!(Test-Path -LiteralPath $Runtime -PathType Leaf)) {
@@ -99,13 +111,23 @@ REQUIREMENTS
 - OBS Studio $ObsMajorMinor or later (x64), Windows 10/11 64-bit
 - OBS audio sample rate: 48 kHz preferred; 44.1 kHz is supported through internal resampling
 
-INSTALL
-1. Close OBS Studio.
-2. Copy the "obs-dpdfnet" folder from this zip into:
-       %ProgramData%\obs-studio\plugins\
-   The final path should look like:
-       %ProgramData%\obs-studio\plugins\obs-dpdfnet\bin\64bit\obs-dpdfnet.dll
-3. Start OBS, then add the filter:
+INSTALLER
+Close OBS Studio and run the setup EXE. Run it again to update the filter
+or after upgrading from OBS 32 to 33. Uninstall through Windows Settings.
+
+MANUAL ZIP INSTALL
+Close OBS Studio and extract the zip.
+- For OBS 33 or later, move all DLLs from obs-dpdfnet\bin\64bit into
+  obs-dpdfnet, next to the data folder. Copy the obs-dpdfnet folder into
+  %ProgramData%\obs-studio\plugins\. For portable OBS, copy it into the
+  plugins folder in the OBS root instead.
+- For OBS 32, copy the extracted obs-dpdfnet folder unchanged into
+  %ProgramData%\obs-studio\plugins\.
+- For portable OBS 32, copy the DLLs from obs-dpdfnet\bin\64bit into
+  obs-plugins\64bit\ in the OBS root and the contents of obs-dpdfnet\data
+  into data\obs-plugins\obs-dpdfnet\.
+
+Start OBS, then add the filter:
        Audio Mixer -> mic gear -> Filters -> + -> DPDFNet Noise Suppression
 
 NOTES
@@ -120,13 +142,18 @@ LICENSING
 - See obs-dpdfnet\data\THIRD_PARTY.md for pinned third-party sources. That folder
   also contains LICENSES\, ThirdPartyNotices.txt and ONNXRuntime-LICENSE.txt.
 
-Plugin source: $SourceUrl
+$SourceNotes
 "@
     Set-Content -Encoding ASCII -Path (Join-Path $Staging "INSTALL.txt") -Value $InstallTxt
 
-    $Zip = Join-Path $BuildDir "obs-dpdfnet-$Version-windows-x64.zip"
-    if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip -Force }
-    Compress-Archive -Path (Join-Path $Staging "obs-dpdfnet"), (Join-Path $Staging "INSTALL.txt") -DestinationPath $Zip
+    if (!$PublishedZipSha256) {
+        if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip -Force }
+        Compress-Archive -Path (Join-Path $Staging "obs-dpdfnet"), (Join-Path $Staging "INSTALL.txt") -DestinationPath $Zip
+    }
+
+    & $Iscc "-DPluginVersion=$Version" "-DMinimumObs=$ObsMajorMinor" "-DStagingDir=$Staging" `
+        "-O$BuildDir" "$PSScriptRoot/installer-windows.iss"
+    if ($LASTEXITCODE -ne 0) { throw "Could not build the Windows installer" }
 } finally {
     if (Test-Path -LiteralPath $Staging) {
         Remove-Item -LiteralPath $Staging -Recurse -Force

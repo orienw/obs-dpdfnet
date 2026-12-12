@@ -4,7 +4,7 @@ This guide covers building `obs-dpdfnet` from source, running tests and benchmar
 
 CI requests pinned ONNX Runtime binaries from Microsoft's GitHub releases, falls back to npmmirror if the download fails, and verifies the same SHA-256 before extraction. The [ONNX Runtime 1.32.0 source archive](https://github.com/orienw/obs-dpdfnet/releases/download/third-party-sources/onnxruntime-1.32.0-fab30a46.tar.gz) matches the bundled runtime. All pinned third-party sources are listed in [THIRD_PARTY.md](THIRD_PARTY.md).
 
-To package a release ZIP, configure the build from a Git checkout. The packaging scripts use its tag or commit for the plugin source link in `INSTALL.txt`.
+To package a release, configure the build from a Git checkout. The packaging scripts use its tag or commit for the plugin source link in `INSTALL.txt`.
 
 ## Optional Ceva inference
 
@@ -52,6 +52,12 @@ cmake -S . -B build -A x64 `
 cmake --build build --config Release
 cmake --install build --config Release --prefix "$env:ProgramData\obs-studio\plugins"
 ```
+
+The default install layout targets OBS 32. For a direct install on OBS 33 or later, configure with `-DDPDFNET_PLUGIN_DESTINATION=obs-dpdfnet` to place the DLLs next to `data`.
+
+To build both Windows release downloads, keep the default destinations and run `.\scripts\release-windows.ps1 build` with [Inno Setup 7](https://jrsoftware.org/inno-setup/) on PATH, or pass `-Iscc` with the path to `ISCC.exe`. CI pins the x64 compiler to 7.1.1. The ZIP keeps the OBS 32 layout. The installer reads the registered `obs64.exe` version and selects the matching layout at install time.
+
+To add an installer to an existing release, run the Windows workflow on `main` while `VERSION` matches that release. Supply the published Windows ZIP's SHA-256 as `published_zip_sha256`. The workflow checks the download, packages its original files, and tests the installed files against that ZIP. It leaves the release unchanged.
 
 ### Linux
 

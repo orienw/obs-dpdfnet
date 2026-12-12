@@ -4,23 +4,37 @@ An OBS Studio audio filter that removes background noise from your microphone us
 
 | Platform | Availability | Requirements |
 | --- | --- | --- |
-| Windows (x64) | [Release zip](https://github.com/orienw/obs-dpdfnet/releases) | Windows 10/11 64-bit, OBS Studio 32.0+ |
+| Windows (x64) | [Installer and ZIP](https://github.com/orienw/obs-dpdfnet/releases) | Windows 10/11 64-bit, OBS Studio 32.0+ |
 | macOS (Apple silicon) | [Release zip](https://github.com/orienw/obs-dpdfnet/releases) | macOS 14+, OBS Studio 32.0+ |
 | Linux | [Build from source](BUILDING.md#linux) | OBS Studio 30+ |
 
 <a id="install-a-release-build"></a>
 ## Install
 
-Download the release zip for your system from [GitHub Releases](https://github.com/orienw/obs-dpdfnet/releases).
+Download the Windows installer or the ZIP for your system from [GitHub Releases](https://github.com/orienw/obs-dpdfnet/releases).
 
 ### Windows
 
-> The binary is unsigned, so SmartScreen or Defender may warn on download or first load.
+> The installer and plugin are unsigned. SmartScreen or Defender may show a warning.
 
-1. Close OBS.
-2. Extract the zip and copy the `obs-dpdfnet` folder into `%ProgramData%\obs-studio\plugins\`.
-3. Verify that `%ProgramData%\obs-studio\plugins\obs-dpdfnet\bin\64bit\obs-dpdfnet.dll` exists.
-4. Start OBS.
+1. Close OBS and run `obs-dpdfnet-<version>-windows-x64-setup.exe`.
+2. Approve the administrator prompt and click **Install**. Setup detects your OBS version and installs the filter for all users.
+3. Start OBS.
+
+Run the latest installer again to update the filter or after upgrading from OBS 32 to 33. To uninstall, find **DPDFNet Noise Suppression for OBS Studio** in Windows Settings under **Apps**.
+
+<details>
+<summary>Manual ZIP install, including portable OBS</summary>
+
+Close OBS and extract the ZIP.
+
+- For **OBS 33 or later**, move all four DLLs from `obs-dpdfnet\bin\64bit` into `obs-dpdfnet`, next to `data`. Copy the `obs-dpdfnet` folder into `%ProgramData%\obs-studio\plugins\`. For portable OBS, copy it into `plugins\` in the OBS folder instead.
+- For **OBS 32**, copy the extracted `obs-dpdfnet` folder unchanged into `%ProgramData%\obs-studio\plugins\`.
+- For **portable OBS 32**, copy the DLLs from `obs-dpdfnet\bin\64bit` into `obs-plugins\64bit\` in the OBS folder and the contents of `obs-dpdfnet\data` into `data\obs-plugins\obs-dpdfnet\`.
+
+Start OBS after copying the files.
+
+</details>
 
 ### macOS
 
@@ -53,11 +67,12 @@ Go to **Audio Mixer → mic gear → Filters → `+` → DPDFNet Noise Suppressi
 <details>
 <summary>Verify download checksum (SHA-256)</summary>
 
-Compare the output against the SHA-256 shown next to the zip on the release page:
+Compare the output for your download with its SHA-256 on the release page.
 
 **Windows (PowerShell):**
 
 ```powershell
+Get-FileHash .\obs-dpdfnet-<version>-windows-x64-setup.exe -Algorithm SHA256
 Get-FileHash .\obs-dpdfnet-<version>-windows-x64.zip -Algorithm SHA256
 ```
 

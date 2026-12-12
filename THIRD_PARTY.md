@@ -64,6 +64,6 @@ The Windows plugin uses ONNX Runtime as `onnxruntime_dpdfnet.dll` to avoid
 colliding with older `onnxruntime.dll` copies that may be present elsewhere on a
 Windows system.
 
-Both release zips include ONNX Runtime's `LICENSE` as `ONNXRuntime-LICENSE.txt`
+The Windows installer and both release ZIPs include ONNX Runtime's `LICENSE` as `ONNXRuntime-LICENSE.txt`
 and its `ThirdPartyNotices.txt` in the plugin's data folder. CMake copies these
 files from the ONNX Runtime package and warns if they are missing.
