@@ -734,7 +734,8 @@ void test_backend_switch(const std::filesystem::path &quality_model,
         CallbackScope scope;
         out = dpdfnet_filter_info.filter_audio(filter.get(), &packet);
       }
-      if (input_index >= 5)
+      // The 50 ms delay, after the 80 ms held back for OBS to place the start.
+      if (input_index >= 13)
         require(out && out != &packet && out->frames == PACKET_FRAMES &&
                     out->timestamp == packet.timestamp - 5 * PACKET_DURATION_NS,
                 "live engine or model switch lost audio");
@@ -1303,7 +1304,7 @@ void test_failure_circuit(const std::filesystem::path &fixtures,
     auto input =
         storage.direct_packet(1000000000ULL + packet++ * PACKET_DURATION_NS);
     auto *output = dpdfnet_filter_info.filter_audio(filter.get(), &input);
-    if (packet == 1)
+    if (packet < 10) // One packet of delay after the 80 ms held back.
       return output == nullptr;
     return output &&
            output->timestamp == input.timestamp - PACKET_DURATION_NS &&
@@ -1314,9 +1315,19 @@ void test_failure_circuit(const std::filesystem::path &fixtures,
                       reinterpret_cast<float *>(output->data[1]));
   };
 
-  // Every second packet completes a hop, and each hop fails.
-  for (int packets = 0; packets < 6; ++packets)
-    require(feed(storage), "repeated failures skipped or changed the original audio");
+  const auto sound = storage;
+  storage.left.fill(0);
+  storage.right.fill(0);
+  const auto silence = storage;
+  for (int packets = 0; packets < 12; ++packets)
+    require(feed(silence), "the output did not start on silence");
+
+  // The first packet and every second one after it complete a hop, and each
+  // hop fails.
+  storage = sound;
+  require(feed(silence), "the first failure changed the queued audio");
+  for (int packets = 0; packets < 5; ++packets)
+    require(feed(sound), "repeated failures skipped or changed the original audio");
   require(eventually([&] {
             return logs.contains("processing disabled after repeated failures",
                                  first_line);
@@ -1325,7 +1336,7 @@ void test_failure_circuit(const std::filesystem::path &fixtures,
   require(eventually([&] { return property_updates.load() > 0; }),
           "disabled processing did not refresh properties");
   for (int packets = 0; packets < 4; ++packets)
-    require(feed(storage), "disabled processing did not pass audio through");
+    require(feed(sound), "disabled processing did not pass audio through");
 
   ObsProperties properties(dpdfnet_filter_info.get_properties(filter.get()));
   const auto summary = [&] {
@@ -1342,12 +1353,10 @@ void test_failure_circuit(const std::filesystem::path &fixtures,
           "Reset processing failed");
   require(summary().rfind("Active\n", 0) == 0,
           "Reset did not close the failure circuit");
-  const auto queued = storage;
-  storage.left.fill(0);
-  storage.right.fill(0);
-  require(feed(queued), "Reset silenced the last packet of original audio");
+  storage = silence;
+  require(feed(sound), "Reset silenced the last packet of original audio");
   for (int packets = 0; packets < 10; ++packets)
-    require(feed(storage), "Reset did not resume processing the new input");
+    require(feed(silence), "Reset did not resume processing the new input");
   ObsProperties after(dpdfnet_filter_info.get_properties(filter.get()));
   require(std::string(obs_property_description(
                           obs_properties_get(after, "status_summary")))
@@ -1390,8 +1399,9 @@ void test_output_keeps_capture_timestamps(
                                              "timestamp owner", settings));
   DirectFilter filter(settings, source);
   PacketStorage storage;
-  // Each output carries one whole input packet, in order.
-  uint64_t outputs = 0;
+  // Each output carries one whole input packet, in order. The first 75 ms are
+  // held back.
+  uint64_t outputs = 8;
   for (uint64_t packet = 0; packet < 64; ++packet) {
     struct obs_audio_data input = storage.direct_packet(
         FIRST_TIMESTAMP_NS + packet * FAST_CLOCK_STEP_NS);
@@ -1407,6 +1417,71 @@ void test_output_keeps_capture_timestamps(
     ++outputs;
   }
   require(outputs > 32, "fast capture clock test saw too little audio");
+}
+
+// OBS appends audio less than 70 ms from where it expects it, although its
+// mixer has moved on while the filter filled its delay, so the mic stays late.
+// The first delayed output has to skip further than that to be placed by its
+// timestamp.
+void test_first_output_is_placed_by_timestamp(
+    const std::filesystem::path &fixtures) {
+  struct RestoreAudio {
+    ~RestoreAudio() { reset_audio(SPEAKERS_STEREO); }
+  } restore_audio;
+  for (uint32_t rate : {SAMPLE_RATE, uint32_t{44100}}) {
+    reset_audio(SPEAKERS_STEREO, rate);
+    ObsData settings;
+    configure_custom_model(settings, "");
+    ObsSource source(
+        obs_source_create_private(TEST_SOURCE_ID, "start owner", settings));
+    DirectFilter filter(settings, source);
+    PacketStorage storage;
+    const uint64_t packet_ns = uint64_t{PACKET_FRAMES} * 1'000'000'000 / rate;
+    uint64_t timestamp = 1'000'000'000;
+    struct obs_audio_data input;
+    const auto feed = [&] {
+      input = storage.direct_packet(timestamp);
+      timestamp += packet_ns;
+      return dpdfnet_filter_info.filter_audio(filter.get(), &input);
+    };
+    const auto require_placed = [&](const std::string &when) {
+      const uint64_t start = timestamp;
+      struct obs_audio_data *output = nullptr;
+      for (int packet = 0; packet < 32 && !output; ++packet)
+        output = feed();
+      require(output && output != &input &&
+                  output->timestamp >= start + 70'000'000 &&
+                  output->timestamp < start + 100'000'000,
+              "OBS would append the first output " + when);
+      for (int packet = 0; packet < 32; ++packet)
+        require(feed() != nullptr, "the output stopped again " + when);
+    };
+
+    for (int packet = 0; packet < 8; ++packet)
+      require(feed() == &input, "audio without a model was held back");
+    obs_data_set_string(
+        settings, "model_path",
+        (fixtures / "valid_delayed_identity.onnx").string().c_str());
+    dpdfnet_filter_info.update(filter.get(), settings);
+    require_placed("after direct audio");
+
+    obs_source_set_enabled(source, false);
+    timestamp += 20 * packet_ns;
+    obs_source_set_enabled(source, true);
+    require_placed("after the filter was turned back on");
+
+    obs_source_set_enabled(source, false);
+    obs_source_set_enabled(source, true);
+    // A capture clock that starts over must not hold the output back until it
+    // catches up.
+    for (int packet = 0; packet < 4; ++packet)
+      require(feed() == nullptr, "the output started too early");
+    timestamp = 500'000'000;
+    struct obs_audio_data *output = nullptr;
+    for (int packet = 0; packet < 32 && !output; ++packet)
+      output = feed();
+    require(output != nullptr, "a backward timestamp jump held the output");
+  }
 }
 
 // Runs the filter's realtime overload handling end to end: the guard trips,
@@ -1888,6 +1963,7 @@ int main(int argc, char **argv) {
     test_failure_circuit(argv[2], logs);
     test_model_delay_readout(argv[2]);
     test_output_keeps_capture_timestamps(argv[2]);
+    test_first_output_is_placed_by_timestamp(argv[2]);
     test_overload_retry_chain(argv[2], logs);
     test_failed_resampled_channel_switch(argv[2]);
     test_jumps_do_not_rebuild_properties(argv[2], logs);

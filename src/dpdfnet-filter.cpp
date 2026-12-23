@@ -49,6 +49,11 @@ constexpr const char *LOW_CPU_MODEL_FILE = "models/dpdfnet2_48khz_hr.onnx";
 // guard relaxes again and the retry schedule starts over.
 constexpr uint64_t OVERLOAD_PROBE_AUDIO_NS = 10'000'000'000ULL;
 
+// OBS appends audio that starts within 70 ms (TS_SMOOTHING_THRESHOLD) of where
+// it expects it, and places anything further away by its timestamp. The margin
+// covers capture jitter.
+constexpr uint64_t OUTPUT_PLACEMENT_NS = 75'000'000ULL;
+
 // Model audio in the recent-load window after which it halves. The half-life
 // is half of this, about 2 s, long enough for a steady reading.
 constexpr uint64_t LOAD_WINDOW_NS = 4'000'000'000ULL;
@@ -691,6 +696,26 @@ public:
       output = &output_audio_;
     }
 
+    // OBS's mixer moves on while a starting filter fills its delay. Appending
+    // the audio that follows would leave the mic late for good, so hold it
+    // until OBS places it by its timestamp.
+    if (result.disposition == DpdfnetDisposition::Passthrough) {
+      output_direct_ = true;
+      output_held_ = false;
+    } else if (output_direct_) {
+      output_direct_ = false;
+      output_held_ = true;
+      output_held_from_ = audio->timestamp;
+    }
+    if (output_held_ && output) {
+      const uint64_t moved = output->timestamp > output_held_from_
+                                 ? output->timestamp - output_held_from_
+                                 : output_held_from_ - output->timestamp;
+      output_held_ = moved < OUTPUT_PLACEMENT_NS;
+      if (output_held_)
+        output = nullptr;
+    }
+
     const uint64_t processing_finished = os_gettime_ns();
     const uint64_t deadline_ns =
         static_cast<uint64_t>(static_cast<double>(audio->frames) /
@@ -798,6 +823,7 @@ public:
       const auto *previous = processor_.processing_model();
       old = install_fresh_resamplers(fresh, state.resampler_refresh_required);
       processor_.reset_stream();
+      output_direct_ = true;
       reset_timing_epoch(previous != processor_.processing_model());
     }
   }
@@ -1357,6 +1383,10 @@ private:
   // The settings no slider sets, as last logged. Requires update_mutex_.
   std::string logged_settings_;
   struct obs_audio_data output_audio_ = {};
+  // Whether OBS last had audio straight from the source, or none yet.
+  bool output_direct_ = true;
+  bool output_held_ = false;
+  uint64_t output_held_from_ = 0;
   mutable std::mutex resampler_request_mutex_;
   std::condition_variable resampler_request_cv_;
   bool resampler_refresh_requested_ = false;

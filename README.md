@@ -94,12 +94,12 @@ shasum -a 256 obs-dpdfnet-<version>-macos-arm64.zip
 | **Suppression limit** | Maximum noise removed. Start at 24–30 dB and raise only if room noise is still obvious while you speak. 40 dB is aggressive; 60 dB is a diagnostic extreme. |
 | **Mix** | Blend of enhanced and original audio (`100%` = enhanced only). |
 | **Output gain** | Gain after the blend. Start at `0 dB`; positive values can clip. |
-| **Bypass** | Use this for live comparisons. It keeps the model running and the original audio in sync. Disabling the filter in OBS stops its CPU use, but doing so during a stream or recording can move your mic about 50 ms ahead of video. |
+| **Bypass** | Use this for live comparisons. It keeps the model running and the original audio in sync. Disabling the filter in OBS stops its CPU use, but doing so during a stream or recording can move your mic about 50 ms ahead of video until you turn it back on. |
 | **Reset processing** | Restarts processing if paused or turned off, and clears model state, fault counters, and timing. |
 
 ## Behavior and diagnostics
 
-- **50 ms latency:** With the bundled models, the filter delays audio by 50 ms (40 ms model + 10 ms STFT overlap). Original audio in the mix, bypass, and timestamps stay aligned so OBS keeps audio in sync with video. Audio monitoring hears the delay.
+- **50 ms latency:** With the bundled models, the filter delays audio by 50 ms (40 ms model + 10 ms STFT overlap). Original audio in the mix, bypass, and timestamps stay aligned so OBS keeps audio in sync with video. Audio monitoring hears the delay. Adding the filter or turning it back on while OBS is running cuts the mic for up to 150 ms while OBS lines it up with video.
 - **CPU overload fallback:** If your CPU cannot keep up in real time, the filter smoothly fades out suppression (100 ms out, 200 ms back in) while keeping audio passing at the same delay. It reports the pause in `Status` and retries automatically (after 10 s, 30 s, then every 60 s). If pauses recur, turn on **Faster processing** if it is off, switch to `DPDFNet2`, or reduce system load.
 - **Processing failures:** If the model fails or its output is far louder than its input, the filter plays the original audio in order, including the samples already buffered, and tries again. Three failures on the same model without ten clean seconds between them disable processing until you press `Reset processing`. A failure in a model fading out does not count against its replacement.
 - **Input problems:** Oversized packets pass through unprocessed without skipping buffered audio. The filter replaces individual non-finite samples with silence before processing.
