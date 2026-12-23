@@ -956,7 +956,14 @@ void DpdfnetProcessor::process_available_hops(DpdfnetProcessResult &result) {
     float *enhanced_spec = engine.output_spectrum();
     realtime_.input_mono.peek(realtime_.frame.data(), window_size);
     stft_->analysis(realtime_.frame, noisy_spec);
-    input_energies_[input_energy_index_] = spectrum_energy(noisy_spec, spec_n);
+    const double input_energy = spectrum_energy(noisy_spec, spec_n);
+    // Digital silence, as from a noise gate, drags the model's running level
+    // estimate far below any microphone, and the model then cuts the next word.
+    if (input_energy > 0.0 &&
+        *std::max_element(input_energies_.begin(), input_energies_.end()) ==
+            0.0)
+      engine.reset();
+    input_energies_[input_energy_index_] = input_energy;
     input_energy_index_ = (input_energy_index_ + 1) % input_energies_.size();
     const bool run_model = !paused || depth_steps_ > 0;
     if (run_model) {

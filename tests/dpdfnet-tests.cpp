@@ -2334,6 +2334,34 @@ void test_bypass_keeps_model_warm(const std::string &model_path) {
           "comparison after bypass saw too little audio");
 }
 
+// Sound after a long digital silence, as from a noise gate, must come out like
+// the start of a fresh stream, not at the level of a model tuned to silence.
+void test_sound_after_digital_silence(const std::string &model_path) {
+  DpdfnetProcessor gated = make_processor(model_path);
+  DpdfnetProcessor fresh = make_processor(model_path);
+  constexpr uint32_t frames = 480;
+  constexpr size_t gate_closes = 30;
+  constexpr size_t fresh_starts = 60;
+  constexpr size_t gate_opens = 80;
+  std::vector<float> signal = make_signal(110 * frames, 2);
+  std::fill(signal.begin() + gate_closes * frames,
+            signal.begin() + gate_opens * frames, 0.0f);
+  size_t compared = 0;
+  for (size_t index = 0; index * frames < signal.size(); ++index) {
+    DpdfnetAudioPacket packet;
+    packet.data[0] = signal.data() + index * frames;
+    packet.frames = frames;
+    packet.timestamp = NS_PER_SECOND + index * 10'000'000;
+    const auto result = gated.process(packet);
+    if (index < fresh_starts)
+      continue;
+    const auto reference = fresh.process(packet);
+    if (index >= gate_opens)
+      compared += compare_results(result, reference);
+  }
+  require(compared == 30 * frames, "too little sound after the silence");
+}
+
 void test_signal_integrity(const std::string &model_path) {
   DpdfnetProcessor processor = make_processor(model_path);
   DpdfnetControls controls;
@@ -2961,6 +2989,12 @@ int main(int argc, char **argv) {
            passed;
   passed = run_test("DPDFNet2 signal integrity",
                     [&] { test_signal_integrity(low_cpu_model); }) &&
+           passed;
+  passed = run_test("DPDFNet8 sound after digital silence",
+                    [&] { test_sound_after_digital_silence(quality_model); }) &&
+           passed;
+  passed = run_test("DPDFNet2 sound after digital silence",
+                    [&] { test_sound_after_digital_silence(low_cpu_model); }) &&
            passed;
   passed = run_test("processing circuit breaker",
                     [&] { test_circuit_breaker(fixtures); }) &&
