@@ -1622,6 +1622,12 @@ void test_overload_retry_chain(const std::filesystem::path &fixtures,
                        from);
           }),
           "recovery did not restart the retry schedule");
+  // The worker refreshes the window after it logs the retry. Wait for one more
+  // pass, or the next pause could land first and leave nothing to refresh.
+  const uint64_t passes = dpdfnet_test_worker_passes;
+  obs_source_set_enabled(source, true);
+  require(eventually([&] { return dpdfnet_test_worker_passes > passes; }),
+          "the worker did not finish the retry");
 
   // Reset updates an open window itself. A pause after it must still rebuild
   // the window, although the worker's last rebuild was for a pause too.
