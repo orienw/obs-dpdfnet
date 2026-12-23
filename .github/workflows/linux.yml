@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The Windows workflow calls this for a release tag and waits for it.
+  workflow_call:
 
 permissions:
   contents: read

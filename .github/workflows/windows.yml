@@ -352,14 +352,19 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     uses: ./.github/workflows/macos.yml
 
+  # Linux ships no artifact, but only its jobs run the sanitizers.
+  linux:
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/linux.yml
+
   # Releasing: set the version in VERSION, push that commit to main, then
   #   git tag -a v<version> -m "obs-dpdfnet <version>" && git push origin v<version>
-  # build-and-test and macos build and test the tag, and this job turns their
-  # artifacts into a draft release. Write the release notes in the draft and
+  # build-and-test, macos, and linux build and test the tag, and this job turns
+  # their artifacts into a draft release. Write the release notes in the draft and
   # publish it. If this job refuses the tag, delete the tag locally and on
   # GitHub, fix the problem, and tag again.
   release:
-    needs: [build-and-test, macos]
+    needs: [build-and-test, macos, linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
