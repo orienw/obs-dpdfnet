@@ -8,6 +8,7 @@
 ./data/LICENSES/GPL-3.0.txt
 ./data/LICENSES/MIT-ONNXRuntime.txt
 ./data/LICENSES/MIT-SIMDe.txt
+./data/LICENSES/MinGW-w64-runtime.txt
 ./data/ONNXRuntime-LICENSE.txt
 ./data/THIRD_PARTY.md
 ./data/ThirdPartyNotices.txt

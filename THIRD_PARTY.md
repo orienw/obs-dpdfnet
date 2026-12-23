@@ -59,6 +59,9 @@ Not part of the plugin.
 - SIMDe headers, MIT, with [CC0-1.0](https://creativecommons.org/publicdomain/zero/1.0/) support headers.
   - [macOS release source at f3e82621](https://github.com/simd-everywhere/simde/tree/f3e8262173b7089db9a9d57a9ecef8dd07ad9c97).
   - MIT license and copyright notices: `LICENSES/MIT-SIMDe.txt`
+- MinGW-w64 runtime, statically linked into the Windows Ceva DLL. Parts of it require their notices with binaries.
+  - [Source at 44440ea](https://github.com/mingw-w64/mingw-w64/tree/44440eafbd82db5accf0d0adb7ae07caf405a816), as built into LLVM-MinGW 20261202.
+  - License text: `LICENSES/MinGW-w64-runtime.txt`
 
 The Windows plugin uses ONNX Runtime as `onnxruntime_dpdfnet.dll` to avoid
 colliding with older `onnxruntime.dll` copies that may be present elsewhere on a

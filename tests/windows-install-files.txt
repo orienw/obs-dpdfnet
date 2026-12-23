@@ -9,6 +9,7 @@
 ./obs-dpdfnet/data/LICENSES/GPL-3.0.txt
 ./obs-dpdfnet/data/LICENSES/MIT-ONNXRuntime.txt
 ./obs-dpdfnet/data/LICENSES/MIT-SIMDe.txt
+./obs-dpdfnet/data/LICENSES/MinGW-w64-runtime.txt
 ./obs-dpdfnet/data/ONNXRuntime-LICENSE.txt
 ./obs-dpdfnet/data/THIRD_PARTY.md
 ./obs-dpdfnet/data/ThirdPartyNotices.txt
