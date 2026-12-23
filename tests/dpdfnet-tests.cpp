@@ -708,6 +708,42 @@ void test_channel_and_timestamp_resets(const std::string &model_path) {
 
 // A jump whose callback reports a failure is reported on the next callback
 // instead of being lost.
+// Mix all channels enhances the average of the inputs, for every output.
+void test_mix_all_channels(const std::filesystem::path &fixtures) {
+  const auto model = (fixtures / "valid_delayed_identity.onnx").string();
+  DpdfnetProcessor mixed = make_processor(model, 48000, 2);
+  DpdfnetControls controls;
+  controls.input_channel = -1;
+  mixed.set_controls(controls);
+  DpdfnetProcessor mono = make_processor(model);
+
+  std::mt19937 rng(7);
+  std::normal_distribution<float> noise(0.0f, 0.05f);
+  constexpr uint32_t frames = 480;
+  std::vector<float> left(frames), right(frames), average(frames);
+  size_t compared = 0;
+  for (size_t index = 0; index < 20; ++index) {
+    for (uint32_t i = 0; i < frames; ++i) {
+      left[i] = noise(rng);
+      right[i] = noise(rng);
+      average[i] = (left[i] + right[i]) / 2.0f;
+    }
+    DpdfnetAudioPacket packet;
+    packet.data[0] = left.data();
+    packet.data[1] = right.data();
+    packet.frames = frames;
+    packet.timestamp = NS_PER_SECOND + index * 10'000'000;
+    const auto result = mixed.process(packet);
+    packet.data[0] = average.data();
+    packet.data[1] = nullptr;
+    compared += compare_results(result, mono.process(packet));
+    require(std::equal(result.data[0], result.data[0] + result.frames,
+                       result.data[1]),
+            "the mixed voice differs between output channels");
+  }
+  require(compared >= 10 * frames, "channel mix comparison saw too little audio");
+}
+
 void test_discontinuity_survives_failure(const std::filesystem::path &fixtures) {
   // Passes silence through and fails inference on anything else.
   DpdfnetProcessor processor = make_processor(
@@ -2824,6 +2860,9 @@ int main(int argc, char **argv) {
                     [&] { test_model_activation_probe(fixtures); }) &&
            passed;
   passed = run_test("STFT FFT sizes", [&] { test_stft_fft_sizes(); }) && passed;
+  passed = run_test("mix all channels",
+                    [&] { test_mix_all_channels(fixtures); }) &&
+           passed;
   passed = run_test("timestamp jump survives a failure",
                     [&] { test_discontinuity_survives_failure(fixtures); }) &&
            passed;
