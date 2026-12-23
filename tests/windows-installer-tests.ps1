@@ -31,6 +31,14 @@ function Test-BlockedWhileRunning {
     }
 }
 
+function Test-DllsRemoved {
+    param([string]$DllDir)
+
+    foreach ($dll in Get-ChildItem unpacked\obs-dpdfnet\bin\64bit -Filter *.dll) {
+        if (Test-Path -LiteralPath "$DllDir\$($dll.Name)") { throw "Left a copy of $dll in $DllDir" }
+    }
+}
+
 function Test-Install {
     param([string]$ObsRoot, [string]$DllDir)
 
@@ -64,14 +72,15 @@ try {
     Test-BlockedWhileRunning $Setup
     if (Test-Path -LiteralPath $Plugin) { throw "Setup installed files while OBS was running" }
 
+    # Go back from OBS 33 to 32, then upgrade again.
     $legacy = "$Plugin\bin\64bit"
+    Test-Install $env:OBS_CURRENT_DIR $Plugin
     Test-Install $env:OBS_MINIMUM_DIR $legacy
+    Test-DllsRemoved $Plugin
     Set-Content -LiteralPath "$legacy\extra.dll" -Value "unrelated"
     Set-Content -LiteralPath "$Plugin\data\models\custom.onnx" -Value "custom"
     Test-Install $env:OBS_CURRENT_DIR $Plugin
-    foreach ($dll in Get-ChildItem unpacked\obs-dpdfnet\bin\64bit -Filter *.dll) {
-        if (Test-Path -LiteralPath "$legacy\$($dll.Name)") { throw "Left a legacy copy of $dll" }
-    }
+    Test-DllsRemoved $legacy
 
     $uninstall = (Get-ItemPropertyValue -LiteralPath $UninstallKey -Name UninstallString).Trim('"')
     Test-BlockedWhileRunning $uninstall

@@ -113,7 +113,7 @@ REQUIREMENTS
 
 INSTALLER
 Close OBS Studio and run the setup EXE. Run it again to update the filter
-or after upgrading from OBS 32 to 33. Uninstall through Windows Settings.
+or after switching between OBS 32 and 33. Uninstall through Windows Settings.
 
 MANUAL ZIP INSTALL
 Close OBS Studio and extract the zip.

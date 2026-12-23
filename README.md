@@ -21,7 +21,7 @@ Download the Windows installer or the ZIP for your system from [GitHub Releases]
 2. Approve the administrator prompt and click **Install**. Setup detects your OBS version and installs the filter for all users.
 3. Start OBS.
 
-Run the latest installer again to update the filter or after upgrading from OBS 32 to 33. To uninstall, find **DPDFNet Noise Suppression for OBS Studio** in Windows Settings under **Apps**.
+Run the latest installer again to update the filter or after switching between OBS 32 and 33. To uninstall, find **DPDFNet Noise Suppression for OBS Studio** in Windows Settings under **Apps**.
 
 <details>
 <summary>Manual ZIP install, including portable OBS</summary>
