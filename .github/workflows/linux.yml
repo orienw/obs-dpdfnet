@@ -14,6 +14,7 @@ jobs:
   build-and-test:
     name: build-and-test (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -170,6 +171,7 @@ jobs:
   # reproduced both that fault and its fix in ONNX Runtime 1.32.0.
   sme-emulation:
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
     env:
       ONNXRUNTIME_VERSION: 1.32.0
       ONNXRUNTIME_SHA256: 81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939
