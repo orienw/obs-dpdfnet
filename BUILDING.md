@@ -61,6 +61,8 @@ To add an installer to an existing release, run the Windows workflow on `main` w
 
 ### Linux
 
+Requires the ONNX Runtime `linux-x64` or `linux-aarch64` package and, for OBS 32 or later, SIMDe headers (`simde` on Arch, `libsimde-dev` on Debian and Ubuntu). [scripts/dependency-versions.ps1](scripts/dependency-versions.ps1) has the ONNX Runtime version. These steps are for OBS from a distro package or your own build. The Flatpak does not load plugins from these folders.
+
 Install `patchelf` first so the bundled ONNX Runtime gets a private soname (see [ONNX Runtime library naming](#onnx-runtime-library-naming)). Point `libobs_DIR` at an OBS build tree if your distro package does not ship CMake files.
 
 ```bash
@@ -73,6 +75,8 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
 cmake --build build
 cmake --install build --prefix ~/.config/obs-studio/plugins/obs-dpdfnet
 ```
+
+This is the layout for OBS 32 and earlier. OBS 33 still loads it but treats it as legacy. For OBS 33 or later, configure with `-DDPDFNET_PLUGIN_DESTINATION=obs-dpdfnet -DDPDFNET_DATA_DESTINATION=obs-dpdfnet/data` instead and install with `--prefix ~/.local/share/obs-studio/plugins`. Keep only one of the two copies.
 
 ### macOS (Apple silicon)
 
