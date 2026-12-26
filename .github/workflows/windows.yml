@@ -59,7 +59,7 @@ jobs:
             if ($actual -ne $expected) {
               throw "OBS $version runtime hash mismatch: expected $expected, got $actual"
             }
-            Expand-Archive $zip "third_party/obs-$version"
+            [IO.Compression.ZipFile]::ExtractToDirectory("$PWD/$zip", "$PWD/third_party/obs-$version")
             $obsDll = Get-ChildItem "third_party/obs-$version" -Recurse `
               -Filter obs.dll | Where-Object { $_.FullName -match 'bin\\64bit\\obs\.dll$' } |
               Select-Object -First 1
@@ -73,7 +73,8 @@ jobs:
             -Uri "https://github.com/obsproject/obs-studio/archive/refs/tags/$version.zip" `
             -OutFile third_party/obs-source.zip `
             -Sha256 $DpdfnetKnownObsArchiveHashes[$version]
-          Expand-Archive third_party/obs-source.zip third_party
+          cmake -E chdir third_party cmake -E tar xf obs-source.zip "obs-studio-$version/libobs"
+          if ($LASTEXITCODE -ne 0) { throw "Could not extract the OBS $version headers" }
           "OBS_SOURCE_DIR=$PWD\third_party\obs-studio-$version" | Out-File $env:GITHUB_ENV -Append
 
           $version = $DpdfnetDefaultOnnxRuntimeVersion
@@ -83,7 +84,7 @@ jobs:
             -OutFile "third_party/$archive.zip" `
             -Sha256 $DpdfnetKnownOnnxRuntimeHashes[$version] `
             -FallbackUri (Get-DpdfnetOnnxRuntimeMirrorUri $version)
-          Expand-Archive "third_party/$archive.zip" third_party
+          [IO.Compression.ZipFile]::ExtractToDirectory("$PWD/third_party/$archive.zip", "$PWD/third_party")
           "ONNXRUNTIME_ROOT=$PWD\third_party\$archive" | Out-File $env:GITHUB_ENV -Append
 
       - name: Verify generated model fixtures
@@ -117,7 +118,7 @@ jobs:
           if ($actual -ne $sha256) {
             throw "LLVM-MinGW $version archive hash mismatch: expected $sha256, got $actual"
           }
-          Expand-Archive "build/$archive.zip" build
+          [IO.Compression.ZipFile]::ExtractToDirectory("$PWD/build/$archive.zip", "$PWD/build")
           $cc = (Resolve-Path "build/$archive/bin/x86_64-w64-mingw32-clang.exe").Path
           $llvmBin = Split-Path $cc
           $env:PATH = "$llvmBin;$env:PATH"
