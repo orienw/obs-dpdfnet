@@ -489,15 +489,16 @@ std::vector<float> process_signal(DpdfnetProcessor &processor,
 // streams got past startup and real audio was checked.
 size_t compare_results(const DpdfnetProcessResult &left,
                        const DpdfnetProcessResult &right) {
-  require(left.disposition == right.disposition,
-          "reset stream disposition differs from fresh stream");
+  require(!left.passed_through() && left.disposition == right.disposition,
+          "streams failed open or returned different dispositions");
   if (left.disposition != DpdfnetDisposition::Processed)
     return 0;
-  require(left.frames == right.frames && left.timestamp == right.timestamp,
-          "reset stream packet metadata differs from fresh stream");
+  require(left.frames && left.frames == right.frames &&
+              left.timestamp == right.timestamp,
+          "processed packets were empty or differed in size or timestamp");
   for (uint32_t frame = 0; frame < left.frames; ++frame) {
     require(nearly_equal(left.data[0][frame], right.data[0][frame], 2e-6f),
-            "reset stream audio differs from fresh stream");
+            "processed streams differ in audio");
   }
   return left.frames;
 }
@@ -555,8 +556,9 @@ void test_model_delay_alignment(const std::filesystem::path &fixtures) {
                 "delayed model did not drain startup output");
         require(actual.size() <= expected.size(),
                 "delayed model returned excess audio");
-        require(std::equal(actual_timestamps.begin(), actual_timestamps.end(),
-                           expected_timestamps.begin()),
+        require(actual_timestamps.size() <= expected_timestamps.size() &&
+                    std::equal(actual_timestamps.begin(), actual_timestamps.end(),
+                               expected_timestamps.begin()),
                 "model delay changed the output timeline");
         for (size_t i = 0; i < actual.size(); ++i)
           require(nearly_equal(actual[i], expected[i], 2e-6f),
@@ -1235,8 +1237,7 @@ void test_overload_pause_continuity(const std::filesystem::path &fixtures) {
     auto paused = make_processor(model, rate);
     const uint32_t frames = rate / 100;
     std::vector<float> input(frames);
-    std::vector<float> expected, actual;
-    std::vector<uint64_t> expected_timestamps, actual_timestamps;
+    size_t compared = 0;
     for (uint64_t index = 0; index < 60; ++index) {
       if (index == 15)
         require(paused.disable_for_realtime_overload("test overload"),
@@ -1250,29 +1251,15 @@ void test_overload_pause_continuity(const std::filesystem::path &fixtures) {
       packet.data[0] = input.data();
       packet.frames = frames;
       packet.timestamp = NS_PER_SECOND + index * 10'000'000;
-      const auto collect = [&](DpdfnetProcessor &processor,
-                               std::vector<float> &samples,
-                               std::vector<uint64_t> &timestamps) {
-        const auto result = processor.process(packet);
-        require(!result.passed_through() && result.event == DpdfnetEvent::None,
-                "overload pause left the delay-matched pipeline");
-        if (result.disposition == DpdfnetDisposition::Processed) {
-          samples.insert(samples.end(), result.data[0],
-                         result.data[0] + result.frames);
-          timestamps.push_back(result.timestamp);
-        }
-      };
-      collect(reference, expected, expected_timestamps);
-      collect(paused, actual, actual_timestamps);
+      const auto expected = reference.process(packet);
+      const auto actual = paused.process(packet);
+      require(expected.event == DpdfnetEvent::None &&
+                  actual.event == DpdfnetEvent::None,
+              "overload pause interrupted processing");
+      compared += compare_results(actual, expected);
     }
-    require(actual.size() == expected.size() &&
-                actual_timestamps == expected_timestamps,
-            "overload pause changed the output timeline at " +
-                std::to_string(rate) + " Hz");
-    for (size_t i = 0; i < actual.size(); ++i)
-      require(nearly_equal(actual[i], expected[i], 2e-6f),
-              "overload pause changed the audio at " + std::to_string(rate) +
-                  " Hz, sample " + std::to_string(i));
+    require(compared >= 50 * frames,
+            "overload comparison did not reach the end of the resume fade");
   }
 }
 
@@ -1497,19 +1484,17 @@ void test_overload_pause_during_startup(const std::filesystem::path &fixtures) {
         make_processor((fixtures / "valid_delayed_silence.onnx").string());
     const auto run = run_fade(processor, input, pause_at, 1000);
     const size_t expected = pause_at <= 5 ? 0 : 9;
-    require(inference_after(run, pause_at) == expected,
+    const size_t inferences = inference_after(run, pause_at);
+    require(inferences == expected,
             "pause before packet " + std::to_string(pause_at) +
-                " ran the model " +
-                std::to_string(inference_after(run, pause_at)) + " times");
+                " ran the model " + std::to_string(inferences) + " times");
+    if (pause_at == 0) {
+      // With nothing to fade, the input passes through after overlap-add.
+      for (size_t i = 2 * 480; i < run.output.size(); ++i)
+        require(nearly_equal(run.output[i], input[i], 1e-5f),
+                "pause during startup did not pass the input through");
+    }
   }
-  // With nothing to fade, output is the delayed input once the first hop has
-  // faded in through overlap-add.
-  auto processor =
-      make_processor((fixtures / "valid_delayed_silence.onnx").string());
-  const auto run = run_fade(processor, input, 0, 1000);
-  for (size_t i = 2 * 480; i < run.output.size(); ++i)
-    require(nearly_equal(run.output[i], input[i], 1e-5f),
-            "pause during startup did not pass the input through");
 }
 
 // A pause runs the model only while its output can still be heard, then stops
@@ -2117,7 +2102,10 @@ void test_paused_model_reselection(const std::filesystem::path &fixtures) {
     const auto reference = retried.process(packet);
     require(output.inference_hops == reference.inference_hops,
             "reselection ran the wrong number of inferences");
-    compare_results(output, reference);
+    const auto compared = compare_results(output, reference);
+    if (hop >= 55)
+      require(compared == packet.frames,
+              "reselection did not keep producing audio after the retry");
   }
 }
 
@@ -2753,9 +2741,15 @@ void test_output_check_allows_delayed_output(
   for (uint64_t index = 0; index < 40; ++index) {
     packet.data[0] = index < 5 ? burst.data() : silence.data();
     packet.timestamp = NS_PER_SECOND + index * 20'000'000;
-    require(processor.process(packet).event == DpdfnetEvent::None,
+    const auto result = processor.process(packet);
+    require(result.event == DpdfnetEvent::None && !result.passed_through(),
             "delayed output after the input went silent was treated as a "
             "fault");
+    if (index == 5 || index == 6)
+      require(result.frames == burst.size() &&
+                  std::all_of(result.data[0], result.data[0] + result.frames,
+                              [](float x) { return nearly_equal(x, 0.5f); }),
+              "the delayed burst was cut off when the input went silent");
   }
 }
 
