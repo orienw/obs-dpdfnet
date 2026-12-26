@@ -663,7 +663,10 @@ void test_backend_switch(const std::filesystem::path &quality_model,
       obs_source_create_private(TEST_SOURCE_ID, "backend owner", settings));
   DirectFilter filter(settings, source);
   const bool available = dpdfnet_ceva_available();
-  const auto check = [&](const char *backend, bool custom = false) {
+  const auto check = [&](const char *backend,
+                         const std::string &selection = DPDFNET_MODEL_QUALITY) {
+    const bool custom = selection == DPDFNET_MODEL_CUSTOM;
+    const bool low_cpu = selection == DPDFNET_MODEL_LOW_CPU;
     ObsProperties props(dpdfnet_filter_info.get_properties(filter.get()));
     const std::string summary =
         obs_property_description(obs_properties_get(props, "status_summary"));
@@ -677,6 +680,15 @@ void test_backend_switch(const std::filesystem::path &quality_model,
     require(obs_property_visible(obs_properties_get(props, "fast_mode")) ==
                 (available && !custom),
             "faster processing is not offered exactly when it can be used");
+    if (!custom)
+      require(summary.rfind(low_cpu ? "Active\nDPDFNet2" : "Active\nDPDFNet8",
+                            0) == 0,
+              "wrong bundled model: " + summary);
+    // Both native models report the same backend name in OBS.
+    if (available && !custom && obs_data_get_bool(settings, "fast_mode"))
+      require(dpdfnet_select_backend(selection, true) ==
+                  (low_cpu ? DpdfnetBackend::Ceva2 : DpdfnetBackend::Ceva8),
+              "Faster processing selected the wrong model size");
   };
   require(obs_data_get_bool(settings, "fast_mode"),
           "faster processing is not on by default");
@@ -695,12 +707,14 @@ void test_backend_switch(const std::filesystem::path &quality_model,
   for (const char *selection : {DPDFNET_MODEL_LOW_CPU, DPDFNET_MODEL_QUALITY}) {
     obs_data_set_string(settings, "model_selection", selection);
     dpdfnet_filter_info.update(filter.get(), settings);
-    check(available ? "Ceva W7A8" : "ONNX Runtime FP32");
+    check(available ? "Ceva W7A8" : "ONNX Runtime FP32", selection);
     const CallbackCounts before;
     for (int i = 0; i < 60; ++i, ++input_index) {
       if (i == 15 || i == 18 || i == 28 || i == 45) {
-        obs_data_set_bool(settings, "fast_mode", i == 18 || i == 45);
+        const bool fast = i == 18 || i == 45;
+        obs_data_set_bool(settings, "fast_mode", fast);
         dpdfnet_filter_info.update(filter.get(), settings);
+        check(available && fast ? "Ceva W7A8" : "ONNX Runtime FP32", selection);
       }
       if (i == 20) {
         obs_data_set_double(settings, "wet_mix", 50.0);
@@ -725,7 +739,7 @@ void test_backend_switch(const std::filesystem::path &quality_model,
   obs_data_set_string(settings, "model_selection", DPDFNET_MODEL_CUSTOM);
   obs_data_set_string(settings, "model_path", quality_model.u8string().c_str());
   dpdfnet_filter_info.update(filter.get(), settings);
-  check("ONNX Runtime FP32", true);
+  check("ONNX Runtime FP32", DPDFNET_MODEL_CUSTOM);
   require(logs.contains("Faster processing unavailable for custom models",
                         log_start),
           "settings did not explain the custom model backend");
