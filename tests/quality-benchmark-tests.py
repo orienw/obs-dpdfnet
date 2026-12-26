@@ -16,6 +16,11 @@ def wav(payload):
     return b"RIFF" + struct.pack("<I", len(payload) + 4) + b"WAVE" + payload
 
 
+def check(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
 def main():
     executable = Path(sys.argv[1]).resolve()
     fixtures = Path(sys.argv[2]).resolve()
@@ -41,20 +46,37 @@ def main():
                 capture_output=True, text=True, timeout=30,
             )
             if error is None:
-                assert result.returncode == 0, result.stdout + result.stderr
-                assert f"frames={frames}\n" in result.stdout, result.stdout
-                assert "backend=ONNX Runtime FP32\n" in result.stdout, result.stdout
+                check(result.returncode == 0, result.stdout + result.stderr)
+                check(f"frames={frames}\n" in result.stdout, result.stdout)
+                check("backend=ONNX Runtime FP32\n" in result.stdout, result.stdout)
                 reference = (output / "clean-reference.wav").read_bytes()
-                assert len(reference) == 44 + frames * 4
+                check(len(reference) == 44 + frames * 4, f"{name}: wrong reference length")
             else:
-                assert result.returncode == 1 and error in result.stderr, (
-                    f"{name}: {result.returncode}\n{result.stdout}{result.stderr}"
+                check(
+                    result.returncode == 1 and error in result.stderr,
+                    f"{name}: {result.returncode}\n{result.stdout}{result.stderr}",
                 )
-                assert not output.exists(), f"{name}: malformed input produced results"
+                check(not output.exists(), f"{name}: malformed input produced results")
             return output
 
-        run("valid-pcm-and-float", clean, noise)
-        run("valid-float-and-pcm", noise, clean)
+        # Neither mixture needs headroom. Check the files a listener gets,
+        # independently of the SNR printed by the benchmark.
+        def check_mixture(output, expected):
+            reference = (output / "clean-reference.wav").read_bytes()[44:]
+            check(reference == expected, f"{output.name}: wrong decoded samples")
+            speech = struct.unpack("<4800f", reference)
+            scaled = struct.unpack("<4800f", (output / "scaled-noise.wav").read_bytes()[44:])
+            mixture = struct.unpack("<4800f", (output / "mixture.wav").read_bytes()[44:])
+            snr = 10 * math.log10(sum(x * x for x in speech) / sum(x * x for x in scaled))
+            check(abs(snr - 5) < 1e-5, f"{output.name}: measured {snr} dB instead of 5 dB")
+            check(
+                all(abs(x + y - z) < 1e-7 for x, y, z in zip(speech, scaled, mixture)),
+                f"{output.name}: mixture differs from clean speech plus scaled noise",
+            )
+
+        pcm_reference = struct.pack("<ff", 0.25, -0.25) * 2400
+        check_mixture(run("valid-pcm-and-float", clean, noise), pcm_reference)
+        check_mixture(run("valid-float-and-pcm", noise, clean), float_audio)
 
         tone = [0.25 * math.sin(2 * math.pi * 440 * frame / 48000) for frame in range(48000)]
         tone_path = root / "tone.wav"
@@ -67,7 +89,7 @@ def main():
         # Check steady audio after this fixture's unusually long STFT startup.
         error = sum((tone[i] - enhanced[i]) ** 2 for i in range(30000, 47000))
         signal = sum(tone[i] ** 2 for i in range(30000, 47000))
-        assert error / signal < 1e-6, "custom-rate output is not aligned with its reference"
+        check(error / signal < 1e-6, "custom-rate output is not aligned with its reference")
 
         # Ceva is selected in place of a model file, where this build and
         # CPU have it.
@@ -75,9 +97,12 @@ def main():
             [str(executable), "--ceva2", str(clean), str(noise), "5", str(root / "ceva")],
             capture_output=True, text=True, timeout=30,
         )
-        assert ceva.returncode == 77 or (
-            ceva.returncode == 0 and "backend=Ceva W7A8\n" in ceva.stdout
-        ), f"{ceva.returncode}\n{ceva.stdout}{ceva.stderr}"
+        check(
+            ceva.returncode == 77 or (
+                ceva.returncode == 0 and "backend=Ceva W7A8\n" in ceva.stdout
+            ),
+            f"{ceva.returncode}\n{ceva.stdout}{ceva.stderr}",
+        )
 
         malformed = {
             "truncated-header": (valid_pcm[:10], "truncated WAV file"),
