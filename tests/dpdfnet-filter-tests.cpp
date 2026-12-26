@@ -1122,10 +1122,26 @@ void test_failed_inference_counts_toward_load(
           "failed inference was left out of processing load");
 }
 
-void count_property_update(void *data, calldata_t *) {
-  static_cast<std::atomic<uint64_t> *>(data)->fetch_add(
-      1, std::memory_order_relaxed);
-}
+class PropertyUpdates {
+public:
+  explicit PropertyUpdates(obs_source_t *source)
+      : signals_(obs_source_get_signal_handler(source)) {
+    signal_handler_connect(signals_, "update_properties", count_update, this);
+  }
+  ~PropertyUpdates() {
+    signal_handler_disconnect(signals_, "update_properties", count_update, this);
+  }
+
+  uint64_t count() const { return count_.load(); }
+
+private:
+  static void count_update(void *data, calldata_t *) {
+    ++static_cast<PropertyUpdates *>(data)->count_;
+  }
+
+  signal_handler_t *signals_;
+  std::atomic<uint64_t> count_{0};
+};
 
 template <typename Condition>
 bool eventually(const Condition &condition, int attempts = 1000) {
@@ -1147,18 +1163,7 @@ void test_status_transitions(const std::filesystem::path &fixtures) {
                       .string());
     ObsSource source(obs_source_create_private(TEST_SOURCE_ID,
                                                "status owner", settings));
-    std::atomic<uint64_t> property_updates{0};
-    signal_handler_t *signals = obs_source_get_signal_handler(source);
-    signal_handler_connect(signals, "update_properties", count_property_update,
-                           &property_updates);
-    struct Disconnect {
-      signal_handler_t *signals;
-      std::atomic<uint64_t> *counter;
-      ~Disconnect() {
-        signal_handler_disconnect(signals, "update_properties",
-                                  count_property_update, counter);
-      }
-    } disconnect{signals, &property_updates};
+    PropertyUpdates property_updates(source);
     DirectFilter filter(settings, source);
     const auto summary = [&] {
       ObsProperties properties(dpdfnet_filter_info.get_properties(filter.get()));
@@ -1175,11 +1180,11 @@ void test_status_transitions(const std::filesystem::path &fixtures) {
                                             packet * PACKET_DURATION_NS);
         dpdfnet_filter_info.filter_audio(filter.get(), &input);
       }
-      require(eventually([&] { return property_updates.load() > 0; }),
+      require(eventually([&] { return property_updates.count() > 0; }),
               "processing failure did not refresh properties");
       require(summary().find("processing error") != std::string::npos,
               "status did not show the transient failure");
-      const auto before = property_updates.load();
+      const auto before = property_updates.count();
       storage.left.fill(0);
       storage.right.fill(0);
       // A failure clears after ten seconds of clean audio.
@@ -1188,19 +1193,19 @@ void test_status_transitions(const std::filesystem::path &fixtures) {
                                             packet * PACKET_DURATION_NS);
         dpdfnet_filter_info.filter_audio(filter.get(), &input);
       }
-      require(eventually([&] { return property_updates.load() > before; }),
+      require(eventually([&] { return property_updates.count() > before; }),
               "processing recovery did not refresh properties");
       require(summary().find("processing error") == std::string::npos,
               "status retained a recovered processing error");
     } else {
       obs_source_set_enabled(source, false);
-      require(eventually([&] { return property_updates.load() > 0; }),
+      require(eventually([&] { return property_updates.count() > 0; }),
               "disabling the filter did not refresh properties");
       require(summary().rfind("Disabled\n", 0) == 0,
               "disabled filter still claimed to be active");
-      const auto before = property_updates.load();
+      const auto before = property_updates.count();
       obs_source_set_enabled(source, true);
-      require(eventually([&] { return property_updates.load() > before; }),
+      require(eventually([&] { return property_updates.count() > before; }),
               "enabling the filter did not refresh properties");
       require(summary().rfind("Active\n", 0) == 0,
               "enabled filter did not return to active");
@@ -1232,18 +1237,7 @@ void test_failure_circuit(const std::filesystem::path &fixtures,
       settings, (fixtures / "runtime_nonfinite_spectrum_output.onnx").string());
   ObsSource source(obs_source_create_private(
       TEST_SOURCE_ID, "failure circuit owner", settings));
-  std::atomic<uint64_t> property_updates{0};
-  signal_handler_t *signals = obs_source_get_signal_handler(source);
-  signal_handler_connect(signals, "update_properties", count_property_update,
-                         &property_updates);
-  struct Disconnect {
-    signal_handler_t *signals;
-    std::atomic<uint64_t> *counter;
-    ~Disconnect() {
-      signal_handler_disconnect(signals, "update_properties",
-                                count_property_update, counter);
-    }
-  } disconnect{signals, &property_updates};
+  PropertyUpdates property_updates(source);
   DirectFilter filter(settings, source);
   PacketStorage storage;
   uint64_t packet = 0;
@@ -1273,6 +1267,11 @@ void test_failure_circuit(const std::filesystem::path &fixtures,
   // hop fails.
   storage = sound;
   require(feed(silence), "the first failure changed the queued audio");
+  // Let the transient error reach the window. Its update cannot stand in
+  // for the later change to Off when the third failure opens the circuit.
+  require(eventually([&] { return property_updates.count() > 0; }),
+          "the first failure did not refresh properties");
+  const auto before_disabled = property_updates.count();
   for (int packets = 0; packets < 5; ++packets)
     require(feed(sound), "repeated failures skipped or changed the original audio");
   require(eventually([&] {
@@ -1280,7 +1279,7 @@ void test_failure_circuit(const std::filesystem::path &fixtures,
                                  first_line);
           }),
           "three failures did not disable processing");
-  require(eventually([&] { return property_updates.load() > 0; }),
+  require(eventually([&] { return property_updates.count() > before_disabled; }),
           "disabled processing did not refresh properties");
   for (int packets = 0; packets < 4; ++packets)
     require(feed(sound), "disabled processing did not pass audio through");
@@ -1452,18 +1451,7 @@ void test_overload_retry_chain(const std::filesystem::path &fixtures,
                          (fixtures / "valid_identity.onnx").string());
   ObsSource source(obs_source_create_private(TEST_SOURCE_ID,
                                              "overload owner", settings));
-  std::atomic<uint64_t> property_updates{0};
-  signal_handler_t *signals = obs_source_get_signal_handler(source);
-  signal_handler_connect(signals, "update_properties", count_property_update,
-                         &property_updates);
-  struct Disconnect {
-    signal_handler_t *signals;
-    std::atomic<uint64_t> *counter;
-    ~Disconnect() {
-      signal_handler_disconnect(signals, "update_properties",
-                                count_property_update, counter);
-    }
-  } disconnect{signals, &property_updates};
+  PropertyUpdates property_updates(source);
   DirectFilter filter(settings, source);
 
   PacketStorage storage;
@@ -1509,7 +1497,7 @@ void test_overload_retry_chain(const std::filesystem::path &fixtures,
   // First trip, on the relaxed thresholds. A 1 s deadline leaves time to
   // see the pause before the retry.
   dpdfnet_test_retry_delay_divisor = 10;
-  const uint64_t updates_before = property_updates.load();
+  const uint64_t updates_before = property_updates.count();
   size_t from = overload_until_paused("first overload");
   require(eventually([&] {
             return logs.contains("sustained realtime overload", from) &&
@@ -1517,7 +1505,7 @@ void test_overload_retry_chain(const std::filesystem::path &fixtures,
           }),
           "first overload was not logged with a 10 s retry");
   // Inside the 1 s retry, whose own refresh must not stand in.
-  require(eventually([&] { return property_updates.load() > updates_before; },
+  require(eventually([&] { return property_updates.count() > updates_before; },
                      50),
           "pause did not refresh an open properties window");
   require(summary().rfind("Paused\n", 0) == 0,
@@ -1579,9 +1567,9 @@ void test_overload_retry_chain(const std::filesystem::path &fixtures,
   // Reset updates an open window itself. A pause after it must still rebuild
   // the window, although the worker's last rebuild was for a pause too.
   dpdfnet_test_retry_delay_divisor = 1;
-  uint64_t before = property_updates.load();
+  uint64_t before = property_updates.count();
   overload_until_paused("overload before reset");
-  require(eventually([&] { return property_updates.load() > before; }),
+  require(eventually([&] { return property_updates.count() > before; }),
           "pause before reset did not refresh the properties window");
   {
     ObsProperties properties(dpdfnet_filter_info.get_properties(filter.get()));
@@ -1593,10 +1581,10 @@ void test_overload_retry_chain(const std::filesystem::path &fixtures,
     require(text && std::string(text).rfind("Active\n", 0) == 0,
             "Reset did not resume processing");
   }
-  before = property_updates.load();
+  before = property_updates.count();
   overload_until_paused("overload after reset");
   // Well inside the 10 s retry, whose own refresh must not stand in.
-  require(eventually([&] { return property_updates.load() > before; }, 200),
+  require(eventually([&] { return property_updates.count() > before; }, 200),
           "a pause after Reset did not refresh the properties window");
 }
 
@@ -1670,18 +1658,7 @@ void test_jumps_do_not_rebuild_properties(const std::filesystem::path &fixtures,
                          (fixtures / "valid_identity.onnx").string());
   ObsSource source(
       obs_source_create_private(TEST_SOURCE_ID, "jump owner", settings));
-  std::atomic<uint64_t> property_updates{0};
-  signal_handler_t *signals = obs_source_get_signal_handler(source);
-  signal_handler_connect(signals, "update_properties", count_property_update,
-                         &property_updates);
-  struct Disconnect {
-    signal_handler_t *signals;
-    std::atomic<uint64_t> *counter;
-    ~Disconnect() {
-      signal_handler_disconnect(signals, "update_properties",
-                                count_property_update, counter);
-    }
-  } disconnect{signals, &property_updates};
+  PropertyUpdates property_updates(source);
   DirectFilter filter(settings, source);
 
   PacketStorage storage;
@@ -1697,6 +1674,8 @@ void test_jumps_do_not_rebuild_properties(const std::filesystem::path &fixtures,
   };
 
   feed(20);
+  ObsProperties window(dpdfnet_filter_info.get_properties(filter.get()));
+  verify_status_property(window);
   for (int jump = 0; jump < 3; ++jump) {
     const size_t from = logs.size();
     const uint64_t passes = dpdfnet_test_worker_passes;
@@ -1711,8 +1690,7 @@ void test_jumps_do_not_rebuild_properties(const std::filesystem::path &fixtures,
             "a resampled timestamp jump did not rebuild the resamplers");
     feed(20);
   }
-  // The first event may refresh once: the worker has not seen a status yet.
-  require(property_updates.load() <= 1,
+  require(property_updates.count() == 0,
           "timestamp jumps rebuilt the properties window although the "
           "status did not change");
 }
@@ -1776,6 +1754,9 @@ void test_obs_lifecycle(const std::string &model_path) {
     std::unique_lock<std::mutex> lock(barrier.mutex);
     entered = barrier.condition.wait_for(lock, std::chrono::seconds(20),
                                          [&] { return barrier.entered; });
+    // A late producer must not block in the barrier while we join it.
+    if (!entered)
+      barrier.armed = false;
   }
   if (!entered) {
     producer.join();
