@@ -709,8 +709,6 @@ void test_channel_and_timestamp_resets(const std::string &model_path) {
           "tolerated timestamp deviation was counted as a jump");
 }
 
-// A jump whose callback reports a failure is reported on the next callback
-// instead of being lost.
 // Mix all channels enhances the average of the inputs, for every output.
 void test_mix_all_channels(const std::filesystem::path &fixtures) {
   const auto model = (fixtures / "valid_delayed_identity.onnx").string();
@@ -740,13 +738,16 @@ void test_mix_all_channels(const std::filesystem::path &fixtures) {
     packet.data[0] = average.data();
     packet.data[1] = nullptr;
     compared += compare_results(result, mono.process(packet));
-    require(std::equal(result.data[0], result.data[0] + result.frames,
-                       result.data[1]),
-            "the mixed voice differs between output channels");
+    if (result.frames)
+      require(std::equal(result.data[0], result.data[0] + result.frames,
+                         result.data[1]),
+              "the mixed voice differs between output channels");
   }
   require(compared >= 10 * frames, "channel mix comparison saw too little audio");
 }
 
+// A jump whose callback reports a failure is reported on the next callback
+// instead of being lost.
 void test_discontinuity_survives_failure(const std::filesystem::path &fixtures) {
   // Passes silence through and fails inference on anything else.
   DpdfnetProcessor processor = make_processor(
@@ -1706,42 +1707,50 @@ void test_lfe_channel(const std::filesystem::path &fixtures) {
     controls.wet_mix = 0.5;
     half.set_controls(controls);
 
-    std::array<std::vector<float>, DPDFNET_MAX_AUDIO_PLANES> input;
-    size_t processed = 0;
+    constexpr uint32_t frames = 480;
+    std::vector<std::vector<float>> input(channels,
+                                          std::vector<float>(30 * frames));
+    for (size_t channel = 0; channel < channels; ++channel)
+      for (size_t i = 0; i < input[channel].size(); ++i)
+        input[channel][i] =
+            static_cast<float>(0.05 * std::sin(i * 0.07 + channel));
+
     for (uint64_t index = 0; index < 30; ++index) {
       DpdfnetAudioPacket packet;
-      packet.frames = 480;
+      packet.frames = frames;
       packet.timestamp = NS_PER_SECOND + index * 10'000'000;
-      for (size_t channel = 0; channel < channels; ++channel) {
-        input[channel].resize(packet.frames);
-        for (size_t i = 0; i < packet.frames; ++i)
-          input[channel][i] = static_cast<float>(
-              0.05 * std::sin((index * packet.frames + i) * 0.07 + channel));
-        packet.data[channel] = input[channel].data();
-      }
+      for (size_t channel = 0; channel < channels; ++channel)
+        packet.data[channel] = input[channel].data() + index * frames;
       const auto dry = bypass.process(packet);
       const auto full = wet.process(packet);
       const auto mixed = half.process(packet);
-      if (full.disposition != DpdfnetDisposition::Processed)
+      if (!index)
         continue;
-      require(dry.frames == full.frames && mixed.frames == full.frames,
-              "LFE test processors drifted apart");
-      ++processed;
+      for (const auto *result : {&dry, &full, &mixed})
+        require(result->disposition == DpdfnetDisposition::Processed &&
+                    result->frames == frames,
+                "channel routing did not produce a full hop");
       for (size_t channel = 0; channel < channels; ++channel) {
-        for (uint32_t frame = 0; frame < full.frames; ++frame) {
+        for (uint32_t frame = 0; frame < frames; ++frame) {
+          const size_t sample = (index - 1) * frames + frame;
+          const float original = input[channel][sample];
+          require(dry.data[channel][frame] == original,
+                  "bypass changed a channel's original audio");
           const float expected_wet =
               channel == lfe ? 0.0f : full.data[0][frame];
+          // The identity model reproduces the selected input once both
+          // halves of the STFT overlap are present.
+          if (index > 1 && channel == 0)
+            require(nearly_equal(expected_wet, original),
+                    "enhanced voice did not match the selected input");
           require(full.data[channel][frame] == expected_wet,
-                  "enhanced voice reached the wrong channels with " +
-                      std::to_string(channels) + " channels");
-          if (channel == lfe)
-            require(nearly_equal(mixed.data[channel][frame],
-                                 0.5f * dry.data[channel][frame]),
-                    "LFE channel lost its dry share");
+                  "enhanced voice reached the wrong channels");
+          require(nearly_equal(mixed.data[channel][frame],
+                               0.5f * (original + expected_wet)),
+                  "partial mix lost the channel's dry or enhanced share");
         }
       }
     }
-    require(processed > 20, "LFE test produced no processed audio");
   }
 }
 
