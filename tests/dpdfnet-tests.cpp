@@ -2461,8 +2461,10 @@ void test_circuit_breaker(const std::filesystem::path &fixture_directory) {
   packet.data[0] = data.data();
   packet.frames = 960;
   packet.timestamp = 2 * NS_PER_SECOND;
-  require(processor.process(packet).event == DpdfnetEvent::None,
-          "open circuit retried inference");
+  const auto disabled = processor.process(packet);
+  require(disabled.disposition == DpdfnetDisposition::Passthrough &&
+              disabled.event == DpdfnetEvent::None && !disabled.inference_hops,
+          "open circuit retried inference or stopped passing audio through");
   processor.reset_state();
   require(!processor.snapshot().processing_disabled,
           "Reset did not close the circuit");
@@ -2493,62 +2495,62 @@ void test_delayed_failure_opens_circuit(const std::filesystem::path &fixtures) {
   require(reported == 1, "a repeating fault was reported more than once");
 }
 
+// This model fails on any sound. Each packet carries two 10 ms hops.
+struct FailureStream {
+  explicit FailureStream(const std::filesystem::path &fixtures)
+      : processor(make_processor(
+            (fixtures / "runtime_nonfinite_spectrum_output.onnx").string())) {}
+
+  DpdfnetProcessResult feed(float first, float second) {
+    std::fill_n(samples.begin(), 480, first);
+    std::fill_n(samples.begin() + 480, 480, second);
+    DpdfnetAudioPacket packet;
+    packet.data[0] = samples.data();
+    packet.frames = 960;
+    packet.timestamp = timestamp;
+    timestamp += 20'000'000;
+    return processor.process(packet);
+  }
+
+  void silence(int packets) {
+    for (int i = 0; i < packets; ++i)
+      require(feed(0.0f, 0.0f).event == DpdfnetEvent::None,
+              "unexpected fault during silence");
+  }
+
+  DpdfnetProcessor processor;
+  std::array<float, 960> samples;
+  uint64_t timestamp = NS_PER_SECOND;
+};
+
 // One failure is forgotten after ten seconds of clean audio, and not before.
 void test_failure_count_recovery(const std::filesystem::path &fixtures) {
-  // Passes silence through and fails inference on anything else.
-  DpdfnetProcessor processor = make_processor(
-      (fixtures / "runtime_nonfinite_spectrum_output.onnx").string());
-  std::vector<float> silence(960, 0.0f);
-  std::vector<float> tone(960, 0.1f);
-  DpdfnetAudioPacket packet;
-  packet.frames = 960;
-  uint64_t index = 0;
-  const auto feed = [&](std::vector<float> &data) {
-    packet.data[0] = data.data();
-    packet.timestamp = NS_PER_SECOND + index++ * 20'000'000;
-    return processor.process(packet);
-  };
-  require(feed(tone).event == DpdfnetEvent::ProcessingFailure,
+  FailureStream stream(fixtures);
+  require(stream.feed(0.1f, 0.1f).event == DpdfnetEvent::ProcessingFailure,
           "the failing packet did not fail inference");
   // The first packet after a failure fills the window and yields one hop.
-  for (int packets = 0; packets < 450; ++packets)
-    feed(silence);
-  require(processor.state().consecutive_failures == 1,
+  stream.silence(450);
+  require(stream.processor.state().consecutive_failures == 1,
           "nine clean seconds cleared a failure");
-  for (int packets = 0; packets < 51; ++packets)
-    feed(silence);
-  require(processor.state().consecutive_failures == 0,
+  stream.silence(51);
+  require(stream.processor.state().consecutive_failures == 0,
           "ten clean seconds did not clear a failure");
-  require(feed(tone).event == DpdfnetEvent::ProcessingFailure,
+  require(stream.feed(0.1f, 0.1f).event == DpdfnetEvent::ProcessingFailure,
           "a failure after recovery was not reported");
 }
 
 // Two failures less than ten clean seconds apart stay on the count, so a
 // third opens the circuit.
 void test_spaced_failures_open_circuit(const std::filesystem::path &fixtures) {
-  // Passes silence through and fails inference on anything else.
-  DpdfnetProcessor processor = make_processor(
-      (fixtures / "runtime_nonfinite_spectrum_output.onnx").string());
-  std::vector<float> silence(960, 0.0f);
-  std::vector<float> tone(960, 0.1f);
-  DpdfnetAudioPacket packet;
-  packet.frames = 960;
-  uint64_t index = 0;
-  const auto feed = [&](std::vector<float> &data) {
-    packet.data[0] = data.data();
-    packet.timestamp = NS_PER_SECOND + index++ * 20'000'000;
-    return processor.process(packet);
-  };
-  require(feed(tone).event == DpdfnetEvent::ProcessingFailure,
+  FailureStream stream(fixtures);
+  require(stream.feed(0.1f, 0.1f).event == DpdfnetEvent::ProcessingFailure,
           "the first failing packet did not fail inference");
-  for (int packets = 0; packets < 250; ++packets)
-    feed(silence);
-  require(feed(tone).event == DpdfnetEvent::None &&
-              processor.state().consecutive_failures == 2,
+  stream.silence(250);
+  require(stream.feed(0.1f, 0.1f).event == DpdfnetEvent::None &&
+              stream.processor.state().consecutive_failures == 2,
           "a second failure five seconds later was not counted");
-  for (int packets = 0; packets < 450; ++packets)
-    feed(silence);
-  require(feed(tone).event == DpdfnetEvent::CircuitOpened,
+  stream.silence(450);
+  require(stream.feed(0.1f, 0.1f).event == DpdfnetEvent::CircuitOpened,
           "a third failure nine seconds later did not open the circuit");
 }
 
@@ -2556,63 +2558,33 @@ void test_spaced_failures_open_circuit(const std::filesystem::path &fixtures) {
 // pause the audio keeps flowing without it and proves nothing.
 void test_paused_hops_do_not_clear_failures(
     const std::filesystem::path &fixtures) {
-  // Passes silence through and fails inference on anything else.
-  DpdfnetProcessor processor = make_processor(
-      (fixtures / "runtime_nonfinite_spectrum_output.onnx").string());
-  std::vector<float> silence(960, 0.0f);
-  std::vector<float> tone(960, 0.1f);
-  DpdfnetAudioPacket packet;
-  packet.frames = 960;
-  uint64_t index = 0;
-  const auto feed = [&](std::vector<float> &data) {
-    packet.data[0] = data.data();
-    packet.timestamp = NS_PER_SECOND + index++ * 20'000'000;
-    return processor.process(packet);
-  };
-  for (int packets = 0; packets < 4; ++packets)
-    feed(silence);
-  require(processor.disable_for_realtime_overload("test overload"),
+  FailureStream stream(fixtures);
+  stream.silence(4);
+  require(stream.processor.disable_for_realtime_overload("test overload"),
           "overload pause did not open");
   // The fade-out still runs the model, which fails and then stays stopped.
-  require(feed(tone).event == DpdfnetEvent::ProcessingFailure,
+  require(stream.feed(0.1f, 0.1f).event == DpdfnetEvent::ProcessingFailure,
           "the fade-out did not fail inference");
-  for (int packets = 0; packets < 510; ++packets)
-    feed(silence);
-  require(processor.state().consecutive_failures == 1,
+  stream.silence(510);
+  require(stream.processor.state().consecutive_failures == 1,
           "hops without the model cleared a failure");
 }
 
 // A clean hop counts toward the recovery even when a later hop in the same
 // callback fails, so the count does not depend on where packets split.
 void test_recovery_counts_each_hop(const std::filesystem::path &fixtures) {
-  // Passes silence through and fails inference on anything else.
-  DpdfnetProcessor processor = make_processor(
-      (fixtures / "runtime_nonfinite_spectrum_output.onnx").string());
-  std::vector<float> silence(960, 0.0f);
-  std::vector<float> tone(960, 0.1f);
-  // Silent through its first hop, tone in its second.
-  std::vector<float> late_tone(960, 0.0f);
-  std::fill(late_tone.begin() + 480, late_tone.end(), 0.1f);
-  DpdfnetAudioPacket packet;
-  packet.frames = 960;
-  uint64_t index = 0;
-  const auto feed = [&](std::vector<float> &data) {
-    packet.data[0] = data.data();
-    packet.timestamp = NS_PER_SECOND + index++ * 20'000'000;
-    return processor.process(packet);
-  };
-  require(feed(tone).event == DpdfnetEvent::ProcessingFailure,
+  FailureStream stream(fixtures);
+  require(stream.feed(0.1f, 0.1f).event == DpdfnetEvent::ProcessingFailure,
           "the failing packet did not fail inference");
   // The first packet after a failure yields one hop and the rest two each,
   // so this is 999 clean hops.
-  for (int packets = 0; packets < 500; ++packets)
-    feed(silence);
-  require(processor.state().consecutive_failures == 1,
+  stream.silence(500);
+  require(stream.processor.state().consecutive_failures == 1,
           "999 clean hops cleared a failure");
   // The first hop is the thousandth clean one, so the second hop's failure is
   // a new first failure.
-  require(feed(late_tone).event == DpdfnetEvent::ProcessingFailure &&
-              processor.state().consecutive_failures == 1,
+  require(stream.feed(0.0f, 0.1f).event == DpdfnetEvent::ProcessingFailure &&
+              stream.processor.state().consecutive_failures == 1,
           "a clean hop before a failure in the same packet was not counted");
 }
 
@@ -2620,42 +2592,29 @@ void test_recovery_counts_each_hop(const std::filesystem::path &fixtures) {
 // so a third failure during a pause's fade-out still opens the circuit.
 void test_overload_keeps_failure_history(
     const std::filesystem::path &fixtures) {
-  // Passes silence through and fails inference on anything else.
-  DpdfnetProcessor processor = make_processor(
-      (fixtures / "runtime_nonfinite_spectrum_output.onnx").string());
-  std::vector<float> silence(960, 0.0f);
-  std::vector<float> tone(960, 0.1f);
-  DpdfnetAudioPacket packet;
-  packet.frames = 960;
-  uint64_t index = 0;
-  const auto feed = [&](std::vector<float> &data) {
-    packet.data[0] = data.data();
-    packet.timestamp = NS_PER_SECOND + index++ * 20'000'000;
-    return processor.process(packet);
-  };
-  require(feed(tone).event == DpdfnetEvent::ProcessingFailure,
+  FailureStream stream(fixtures);
+  require(stream.feed(0.1f, 0.1f).event == DpdfnetEvent::ProcessingFailure,
           "the first failing packet did not fail inference");
-  require(processor.disable_for_realtime_overload("test overload") &&
-              processor.snapshot().last_error == "test overload",
+  require(stream.processor.disable_for_realtime_overload("test overload") &&
+              stream.processor.snapshot().last_error == "test overload",
           "an overload pause did not report its own message");
-  require(processor.resume_after_overload(), "overload pause did not close");
-  const auto snapshot = processor.snapshot();
+  require(stream.processor.resume_after_overload(), "overload pause did not close");
+  const auto snapshot = stream.processor.snapshot();
   require(snapshot.consecutive_failures == 1 &&
               snapshot.last_error.find("non-finite") != std::string::npos,
           "an overload pause cleared a failure");
-  require(feed(tone).event == DpdfnetEvent::None &&
-              processor.state().consecutive_failures == 2,
+  require(stream.feed(0.1f, 0.1f).event == DpdfnetEvent::None &&
+              stream.processor.state().consecutive_failures == 2,
           "a failure after an overload pause was reported again or not "
           "counted");
   // Clean output, so the pause fades out through the model.
-  for (int packets = 0; packets < 4; ++packets)
-    feed(silence);
-  require(processor.disable_for_realtime_overload("test overload"),
+  stream.silence(4);
+  require(stream.processor.disable_for_realtime_overload("test overload"),
           "the second overload pause did not open");
-  require(feed(tone).event == DpdfnetEvent::CircuitOpened,
+  require(stream.feed(0.1f, 0.1f).event == DpdfnetEvent::CircuitOpened,
           "a third failure during an overload pause did not open the circuit");
-  require(!processor.resume_after_overload() &&
-              processor.snapshot().processing_disabled,
+  require(!stream.processor.resume_after_overload() &&
+              stream.processor.snapshot().processing_disabled,
           "an overload retry reopened a failed circuit");
 }
 
@@ -2781,11 +2740,12 @@ void test_resampled_failure_refresh(
       (fixture_directory / "runtime_nonfinite_spectrum_output.onnx").string();
   DpdfnetProcessor processor = make_processor(bad_model, sample_rate);
   std::vector<float> data(sample_rate / 50, 0.1f);
+  DpdfnetAudioPacket packet;
+  packet.data[0] = data.data();
+  packet.frames = static_cast<uint32_t>(data.size());
+  packet.timestamp = NS_PER_SECOND;
   for (unsigned attempt = 1; attempt <= 3; ++attempt) {
-    DpdfnetAudioPacket packet;
-    packet.data[0] = data.data();
-    packet.frames = static_cast<uint32_t>(data.size());
-    packet.timestamp = NS_PER_SECOND + attempt * 20'000'000;
+    packet.timestamp += 20'000'000;
     const auto result = processor.process(packet);
     require(result.disposition == DpdfnetDisposition::Passthrough,
             "resampled model failure did not fail open");
