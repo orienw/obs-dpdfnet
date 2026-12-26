@@ -157,7 +157,7 @@ jobs:
       - name: Test
         run: |
           . ./scripts/dependency-versions.ps1
-          ctest --test-dir build -C Release --output-on-failure
+          ctest --test-dir build -C Release --parallel 2 --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "The tests failed" }
           $output = ctest --test-dir build -C Release -R '^installed-module$' --verbose
           if (!($output | Select-String -SimpleMatch "libobs $DpdfnetMinimumObsVersion")) {

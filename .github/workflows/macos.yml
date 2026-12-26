@@ -123,7 +123,7 @@ jobs:
       # The module test names the libobs it loaded the plugin into.
       - name: Test
         run: |
-          ctest --test-dir build --output-on-failure
+          ctest --test-dir build --parallel 2 --output-on-failure
           ctest --test-dir build -R '^installed-module$' --verbose |
             grep -F "libobs $OBS_MINIMUM_VERSION"
 

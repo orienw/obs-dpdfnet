@@ -125,7 +125,7 @@ jobs:
       - name: Test
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          xvfb-run -a ctest --test-dir build --output-on-failure
+          xvfb-run -a ctest --test-dir build --parallel 2 --output-on-failure
 
       # Sandy Bridge has AVX but neither AVX2 nor FMA. The check exits with 77
       # when it finds Ceva unavailable, before it runs any model. The C library
