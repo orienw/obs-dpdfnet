@@ -213,17 +213,9 @@ jobs:
             -DDPDFNET_BUILD_TESTS=ON
           cmake --build build --target obs-dpdfnet-tests dpdfnet-reference-check
 
-      - name: Test the ARM64 processor, native speech output, and CPU feature check
-        run: |
-          ctest --test-dir build -R '^(processor|ceva-speech-reference)$' --output-on-failure
-          status=0
-          qemu-aarch64 -cpu cortex-a53 build/dpdfnet-reference-check \
-            models tests/fixtures/speech-reference --ceva || status=$?
-          test "$status" -eq 77
-
       # An Apple M4 has SME with 512-bit vectors. It has no SVE, but this
       # QEMU emulates SME only with SVE on.
-      - name: Check on an emulated CPU with SME
+      - name: Test ARM64 natively and on emulated CPUs with and without SME
         run: |
           cpu=max,sme-default-vector-length=64
           # Programs on the emulated CPU see SME (bit 23 of AT_HWCAP2).
@@ -233,8 +225,18 @@ jobs:
           getauxval.restype = ctypes.c_ulong
           getauxval.argtypes = [ctypes.c_ulong]
           sys.exit(0 if getauxval(26) >> 23 & 1 else "no SME")'
-          build/dpdfnet-reference-check models tests/fixtures/speech-reference
+          # The emulated ONNX check takes longest. It only reads the models
+          # and speech fixtures, so run it alongside the other checks.
           qemu-aarch64 -cpu "$cpu" build/dpdfnet-reference-check \
-            models tests/fixtures/speech-reference
+            models tests/fixtures/speech-reference &
+          onnx_pid=$!
+
+          ctest --test-dir build -R '^(processor|ceva-speech-reference)$' --output-on-failure
+          status=0
+          qemu-aarch64 -cpu cortex-a53 build/dpdfnet-reference-check \
+            models tests/fixtures/speech-reference --ceva || status=$?
+          test "$status" -eq 77
+          build/dpdfnet-reference-check models tests/fixtures/speech-reference
           qemu-aarch64 -cpu "$cpu" -s 131072 build/dpdfnet-reference-check \
             models tests/fixtures/speech-reference --ceva
+          wait "$onnx_pid"
