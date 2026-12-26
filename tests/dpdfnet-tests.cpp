@@ -282,16 +282,17 @@ void test_model_selection_migration(const std::string &quality_path,
 // ANSI code page, so this only fails there, on a directory outside it.
 void test_utf8_model_path(const std::filesystem::path &fixtures) {
   const std::string directory_name =
-      "obs-dpdfnet-Zo\xC3\xAB-\xE6\xA8\xA1\xE5\x9E\x8B";
+      "obs-dpdfnet-Zo\xC3\xAB-\xE6\xA8\xA1\xE5\x9E\x8B-" +
+      std::to_string(std::random_device{}());
   const std::filesystem::path directory =
       std::filesystem::temp_directory_path() /
       std::filesystem::u8path(directory_name);
-  std::filesystem::create_directories(directory);
   const std::filesystem::path model = directory / "valid_identity.onnx";
-  std::filesystem::copy_file(fixtures / "valid_identity.onnx", model,
-                             std::filesystem::copy_options::overwrite_existing);
-  const std::string utf8_path = model.u8string();
+  require(std::filesystem::create_directory(directory),
+          "UTF-8 test directory already exists");
   try {
+    std::filesystem::copy_file(fixtures / "valid_identity.onnx", model);
+    const std::string utf8_path = model.u8string();
     auto bundle = prepare_dpdfnet_model(utf8_path);
     require(bundle.model->name() == "valid_identity",
             "UTF-8 model path produced the wrong model name");
@@ -299,8 +300,9 @@ void test_utf8_model_path(const std::filesystem::path &fixtures) {
         make_dpdfnet_snapshot(DpdfnetProcessorState{}, bundle.model.get());
     require(snapshot.model_path == utf8_path,
             "UTF-8 model path did not round-trip through the snapshot");
-    require(dpdfnet_paths_equivalent(utf8_path, utf8_path),
-            "UTF-8 model path was not equivalent to itself");
+    require(dpdfnet_paths_equivalent(
+                utf8_path, (directory / "." / model.filename()).u8string()),
+            "equivalent UTF-8 model paths were not recognized");
   } catch (...) {
     std::filesystem::remove_all(directory);
     throw;
