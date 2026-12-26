@@ -2807,282 +2807,162 @@ void test_resampled_failure_refresh(
   }
 }
 
-template <typename Function>
-bool run_test(const char *name, Function function) {
-  try {
-    function();
-    std::cout << "PASS " << name << "\n";
-    return true;
-  } catch (const std::exception &ex) {
-    std::cerr << "FAIL " << name << ": " << ex.what() << "\n";
-    return false;
-  }
-}
 } // namespace
 
 int main(int argc, char **argv) {
-  if (argc != 4) {
+  if (argc != 4 && argc != 5) {
     std::cerr << "usage: obs-dpdfnet-tests <dpdfnet8.onnx> <dpdfnet2.onnx> "
-                 "<fixture-directory>\n";
+                 "<fixture-directory> [name-substring]\n";
     return 2;
   }
 
   const std::string quality_model = argv[1];
   const std::string low_cpu_model = argv[2];
   const std::filesystem::path fixtures = argv[3];
+  const std::string_view filter = argc == 5 ? argv[4] : "";
+  bool matched = false;
   bool passed = true;
-  passed =
-      run_test("DPDFNet2 native state isolation and fallback",
-               [&] {
-                 test_native_instances(low_cpu_model, DpdfnetBackend::Ceva2);
-               }) &&
-      passed;
-  passed =
-      run_test("DPDFNet8 native state isolation and fallback",
-               [&] {
-                 test_native_instances(quality_model, DpdfnetBackend::Ceva8);
-               }) &&
-      passed;
-  passed = run_test("ring", test_ring) && passed;
-  passed =
-      run_test("realtime budget guard", test_realtime_budget_guard) && passed;
-  passed = run_test("overload retry schedule", test_overload_retry_schedule) &&
-           passed;
-  passed = run_test("model selection migration",
-                    [&] {
-                      test_model_selection_migration(quality_model,
-                                                     low_cpu_model, fixtures);
-                    }) &&
-           passed;
-  passed = run_test("UTF-8 model path",
-                    [&] { test_utf8_model_path(fixtures); }) &&
-           passed;
-  passed = run_test("model activation probe",
-                    [&] { test_model_activation_probe(fixtures); }) &&
-           passed;
-  passed = run_test("STFT FFT sizes", [&] { test_stft_fft_sizes(); }) && passed;
-  passed = run_test("mix all channels",
-                    [&] { test_mix_all_channels(fixtures); }) &&
-           passed;
-  passed = run_test("timestamp jump survives a failure",
-                    [&] { test_discontinuity_survives_failure(fixtures); }) &&
-           passed;
-  passed = run_test("empty resampler replacement is a no-op",
-                    [&] {
-                      test_empty_resampler_replacement_is_noop(low_cpu_model);
-                    }) &&
-           passed;
-  passed = run_test("extreme model contract realtime capacity",
-                    test_extreme_contract_capacity_plan) &&
-           passed;
-  passed = run_test("extreme model contract stream",
-                    [&] { test_extreme_contract_stream(fixtures); }) &&
-           passed;
-  passed =
-      run_test("capacity failure diagnostics",
-               [&] { test_capacity_failure_diagnostics(low_cpu_model); }) &&
-      passed;
-  passed =
-      run_test("capacity invariant diagnostic",
-               [&] { test_capacity_invariant_diagnostic(low_cpu_model); }) &&
-      passed;
-  passed = run_test("non-finite microphone samples",
-                    [&] { test_nonfinite_input(fixtures); }) &&
-           passed;
-  passed = run_test("settings changes during recovery",
-                    [&] { test_change_during_recovery(fixtures); }) &&
-           passed;
+  const auto run = [&](std::string_view name, auto test, const auto &...args) {
+    if (name.find(filter) == std::string_view::npos)
+      return;
+    matched = true;
+    try {
+      test(args...);
+      std::cout << "PASS " << name << "\n";
+    } catch (const std::exception &ex) {
+      std::cerr << "FAIL " << name << ": " << ex.what() << "\n";
+      passed = false;
+    }
+  };
+
+  run("DPDFNet2 native state isolation and fallback", test_native_instances,
+      low_cpu_model, DpdfnetBackend::Ceva2);
+  run("DPDFNet8 native state isolation and fallback", test_native_instances,
+      quality_model, DpdfnetBackend::Ceva8);
+  run("ring", test_ring);
+  run("realtime budget guard", test_realtime_budget_guard);
+  run("overload retry schedule", test_overload_retry_schedule);
+  run("model selection migration", test_model_selection_migration,
+      quality_model, low_cpu_model, fixtures);
+  run("UTF-8 model path", test_utf8_model_path, fixtures);
+  run("model activation probe", test_model_activation_probe, fixtures);
+  run("STFT FFT sizes", test_stft_fft_sizes);
+  run("mix all channels", test_mix_all_channels, fixtures);
+  run("timestamp jump survives a failure", test_discontinuity_survives_failure,
+      fixtures);
+  run("empty resampler replacement is a no-op",
+      test_empty_resampler_replacement_is_noop, low_cpu_model);
+  run("extreme model contract realtime capacity",
+      test_extreme_contract_capacity_plan);
+  run("extreme model contract stream", test_extreme_contract_stream, fixtures);
+  run("capacity failure diagnostics", test_capacity_failure_diagnostics,
+      low_cpu_model);
+  run("capacity invariant diagnostic", test_capacity_invariant_diagnostic,
+      low_cpu_model);
+  run("non-finite microphone samples", test_nonfinite_input, fixtures);
+  run("settings changes during recovery", test_change_during_recovery,
+      fixtures);
   const auto faulty =
       (fixtures / "runtime_nonfinite_spectrum_output.onnx").string();
   for (uint32_t rate : {48000, 44100, 96000}) {
-    passed = run_test("inference failure timeline",
-                      [&] { test_failure_timeline(faulty, rate, false); }) &&
-             passed;
-    passed = run_test("oversized packet timeline",
-                      [&] { test_failure_timeline(low_cpu_model, rate, true); }) &&
-             passed;
-    passed = run_test("processed mix after recovery",
-                      [&] { test_wet_recovery(fixtures, rate); }) &&
-             passed;
+    const auto suffix = " at " + std::to_string(rate) + " Hz";
+    run("inference failure timeline" + suffix, test_failure_timeline, faulty,
+        rate, false);
+    run("oversized packet timeline" + suffix, test_failure_timeline,
+        low_cpu_model, rate, true);
+    run("processed mix after recovery" + suffix, test_wet_recovery, fixtures,
+        rate);
   }
-  passed = run_test("realtime overload disable",
-                    [&] { test_realtime_overload_disable(low_cpu_model); }) &&
-           passed;
-  passed = run_test("overload pause continuity",
-                    [&] { test_overload_pause_continuity(fixtures); }) &&
-           passed;
-  passed = run_test("overload pause fades",
-                    [&] { test_overload_pause_fades(low_cpu_model); }) &&
-           passed;
-  passed = run_test("overload fade envelope",
-                    [&] { test_overload_fade_envelope(fixtures); }) &&
-           passed;
-  passed = run_test("interrupted overload fade",
-                    [&] { test_overload_fade_interrupted(fixtures); }) &&
-           passed;
-  passed = run_test("overload pause during startup",
-                    [&] { test_overload_pause_during_startup(fixtures); }) &&
-           passed;
-  passed = run_test("failure reports inference",
-                    [&] { test_failure_reports_inference(fixtures); }) &&
-           passed;
-  passed = run_test("overload fade-out inference",
-                    [&] { test_overload_fade_out_inference(fixtures); }) &&
-           passed;
-  passed = run_test("overload fade gain bound",
-                    [&] { test_overload_fade_gain_bound(low_cpu_model); }) &&
-           passed;
-  passed = run_test("overload fade of model residual",
-                    [&] { test_overload_fade_model_residual(fixtures); }) &&
-           passed;
-  passed = run_test("overload fade waveform",
-                    [&] { test_overload_fade_waveform(fixtures); }) &&
-           passed;
-  passed = run_test("overload pause skips the model",
-                    [&] { test_overload_pause_skips_model(fixtures); }) &&
-           passed;
-  passed =
-      run_test("LFE channel", [&] { test_lfe_channel(fixtures); }) && passed;
-  passed = run_test("returned audio survives format update",
-                    [&] {
-                      test_output_storage_survives_format_update(low_cpu_model);
-                    }) &&
-           passed;
-  passed = run_test("output gain and wet mix ramps",
-                    [&] { test_mix_ramps(fixtures); }) &&
-           passed;
-  passed = run_test("bypass keeps the model warm",
-                    [&] { test_bypass_keeps_model_warm(low_cpu_model); }) &&
-           passed;
-  passed = run_test("model switch fade and ownership",
-                    [&] { test_model_handoff(fixtures); }) &&
-           passed;
-  passed = run_test("failure during a model handoff",
-                    [&] { test_failure_during_handoff(fixtures); }) &&
-           passed;
-  passed = run_test("model reselection after overload",
-                    [&] { test_paused_model_reselection(fixtures); }) &&
-           passed;
-  passed = run_test("continuous cold starts",
-                    [&] {
-                      test_cold_handoff_cadence(fixtures);
-                      for (auto rate : {44100u, 48000u, 96000u})
-                        for (bool bypass : {false, true})
-                          test_cold_handoff(fixtures, rate, bypass);
-                    }) &&
-           passed;
-  passed = run_test("variable packets and aligned bypass",
-                    [&] { test_variable_packets_and_bypass(quality_model); }) &&
-           passed;
+  run("realtime overload disable", test_realtime_overload_disable,
+      low_cpu_model);
+  run("overload pause continuity", test_overload_pause_continuity, fixtures);
+  run("overload pause fades", test_overload_pause_fades, low_cpu_model);
+  run("overload fade envelope", test_overload_fade_envelope, fixtures);
+  run("interrupted overload fade", test_overload_fade_interrupted, fixtures);
+  run("overload pause during startup", test_overload_pause_during_startup,
+      fixtures);
+  run("failure reports inference", test_failure_reports_inference, fixtures);
+  run("overload fade-out inference", test_overload_fade_out_inference,
+      fixtures);
+  run("overload fade gain bound", test_overload_fade_gain_bound, low_cpu_model);
+  run("overload fade of model residual", test_overload_fade_model_residual,
+      fixtures);
+  run("overload fade waveform", test_overload_fade_waveform, fixtures);
+  run("overload pause skips the model", test_overload_pause_skips_model,
+      fixtures);
+  run("LFE channel", test_lfe_channel, fixtures);
+  run("returned audio survives format update",
+      test_output_storage_survives_format_update, low_cpu_model);
+  run("output gain and wet mix ramps", test_mix_ramps, fixtures);
+  run("bypass keeps the model warm", test_bypass_keeps_model_warm,
+      low_cpu_model);
+  run("model switch fade and ownership", test_model_handoff, fixtures);
+  run("failure during a model handoff", test_failure_during_handoff, fixtures);
+  run("model reselection after overload", test_paused_model_reselection,
+      fixtures);
+  run("continuous cold starts", [&] {
+    test_cold_handoff_cadence(fixtures);
+    for (auto rate : {44100u, 48000u, 96000u})
+      for (bool bypass : {false, true})
+        test_cold_handoff(fixtures, rate, bypass);
+  });
+  run("variable packets and aligned bypass", test_variable_packets_and_bypass,
+      quality_model);
   // The long bypass streams need the bundled models' frame, hop and delay.
   // Inverting the delayed spectrum makes any wet audio leaking through audible.
   const auto inverted = (fixtures / "valid_delayed_negation.onnx").string();
-  passed = run_test("packet size transitions",
-                    [&] { test_packet_size_transitions(inverted); }) && passed;
-  passed = run_test("jittered packet size transitions",
-                    [&] { test_jittered_packet_size_transitions(inverted); }) &&
-           passed;
-  passed = run_test("packet size transitions with clock jitter",
-                    [&] {
-                      test_packet_size_transitions_with_clock_jitter(fixtures);
-                    }) &&
-           passed;
-  passed = run_test("delayed model lane and timestamp alignment",
-                    [&] { test_model_delay_alignment(fixtures); }) && passed;
-  passed = run_test("DPDFNet8 output delay",
-                    [&] { test_bundled_model_delay(quality_model); }) && passed;
-  passed = run_test("DPDFNet2 output delay",
-                    [&] { test_bundled_model_delay(low_cpu_model); }) && passed;
-  passed =
-      run_test("channel and timestamp resets",
-               [&] { test_channel_and_timestamp_resets(low_cpu_model); }) &&
-      passed;
-  passed = run_test("44.1 kHz resampling",
-                    [&] { test_resampled_stream(fixtures, 44100); }) &&
-           passed;
-  passed = run_test("96 kHz resampling",
-                    [&] { test_resampled_stream(fixtures, 96000); }) &&
-           passed;
-  passed = run_test("44.1 kHz timestamp refresh",
-                    [&] {
-                      test_resampled_timestamp_refresh(low_cpu_model, 44100);
-                    }) &&
-           passed;
-  passed = run_test("96 kHz timestamp refresh",
-                    [&] {
-                      test_resampled_timestamp_refresh(low_cpu_model, 96000);
-                    }) &&
-           passed;
-  passed =
-      run_test("format transition resampler invalidation",
-               [&] {
-                 test_format_transition_invalidates_resamplers(low_cpu_model);
-               }) &&
-      passed;
-  passed =
-      run_test("resampled model replacement",
-               [&] {
-                 test_resampled_model_replacement(quality_model, low_cpu_model);
-               }) &&
-      passed;
-  passed = run_test("DPDFNet8 signal integrity",
-                    [&] { test_signal_integrity(quality_model); }) &&
-           passed;
-  passed = run_test("DPDFNet2 signal integrity",
-                    [&] { test_signal_integrity(low_cpu_model); }) &&
-           passed;
-  passed = run_test("DPDFNet8 sound after digital silence",
-                    [&] { test_sound_after_digital_silence(quality_model); }) &&
-           passed;
-  passed = run_test("DPDFNet2 sound after digital silence",
-                    [&] { test_sound_after_digital_silence(low_cpu_model); }) &&
-           passed;
-  passed = run_test("processing circuit breaker",
-                    [&] { test_circuit_breaker(fixtures); }) &&
-           passed;
-  passed = run_test("delayed failure opens the circuit",
-                    [&] { test_delayed_failure_opens_circuit(fixtures); }) &&
-           passed;
-  passed = run_test("failure count recovery",
-                    [&] { test_failure_count_recovery(fixtures); }) &&
-           passed;
-  passed = run_test("spaced failures open the circuit",
-                    [&] { test_spaced_failures_open_circuit(fixtures); }) &&
-           passed;
-  passed = run_test("paused hops do not clear failures",
-                    [&] {
-                      test_paused_hops_do_not_clear_failures(fixtures);
-                    }) &&
-           passed;
-  passed = run_test("recovery counts each hop",
-                    [&] { test_recovery_counts_each_hop(fixtures); }) &&
-           passed;
-  passed = run_test("overload keeps failure history",
-                    [&] { test_overload_keeps_failure_history(fixtures); }) &&
-           passed;
-  passed = run_test("output check on silent input",
-                    [&] { test_output_check_on_silent_input(fixtures); }) &&
-           passed;
-  passed = run_test("output check allows delayed output",
-                    [&] {
-                      test_output_check_allows_delayed_output(fixtures);
-                    }) &&
-           passed;
-  passed = run_test("runaway output opens the circuit",
-                    [&] { test_runaway_output_opens_circuit(fixtures); }) &&
-           passed;
-  passed = run_test("DPDFNet8 output check on stress audio",
-                    [&] {
-                      test_output_check_passes_stress_audio(quality_model);
-                    }) &&
-           passed;
-  passed = run_test("DPDFNet2 output check on stress audio",
-                    [&] {
-                      test_output_check_passes_stress_audio(low_cpu_model);
-                    }) &&
-           passed;
-  passed = run_test("resampled failure refresh",
-                    [&] { test_resampled_failure_refresh(fixtures); }) &&
-           passed;
+  run("packet size transitions", test_packet_size_transitions, inverted);
+  run("jittered packet size transitions", test_jittered_packet_size_transitions,
+      inverted);
+  run("packet size transitions with clock jitter",
+      test_packet_size_transitions_with_clock_jitter, fixtures);
+  run("delayed model lane and timestamp alignment", test_model_delay_alignment,
+      fixtures);
+  run("DPDFNet8 output delay", test_bundled_model_delay, quality_model);
+  run("DPDFNet2 output delay", test_bundled_model_delay, low_cpu_model);
+  run("channel and timestamp resets", test_channel_and_timestamp_resets,
+      low_cpu_model);
+  run("44.1 kHz resampling", test_resampled_stream, fixtures, 44100);
+  run("96 kHz resampling", test_resampled_stream, fixtures, 96000);
+  run("44.1 kHz timestamp refresh", test_resampled_timestamp_refresh,
+      low_cpu_model, 44100);
+  run("96 kHz timestamp refresh", test_resampled_timestamp_refresh,
+      low_cpu_model, 96000);
+  run("format transition resampler invalidation",
+      test_format_transition_invalidates_resamplers, low_cpu_model);
+  run("resampled model replacement", test_resampled_model_replacement,
+      quality_model, low_cpu_model);
+  run("DPDFNet8 signal integrity", test_signal_integrity, quality_model);
+  run("DPDFNet2 signal integrity", test_signal_integrity, low_cpu_model);
+  run("DPDFNet8 sound after digital silence", test_sound_after_digital_silence,
+      quality_model);
+  run("DPDFNet2 sound after digital silence", test_sound_after_digital_silence,
+      low_cpu_model);
+  run("processing circuit breaker", test_circuit_breaker, fixtures);
+  run("delayed failure opens the circuit", test_delayed_failure_opens_circuit,
+      fixtures);
+  run("failure count recovery", test_failure_count_recovery, fixtures);
+  run("spaced failures open the circuit", test_spaced_failures_open_circuit,
+      fixtures);
+  run("paused hops do not clear failures",
+      test_paused_hops_do_not_clear_failures, fixtures);
+  run("recovery counts each hop", test_recovery_counts_each_hop, fixtures);
+  run("overload keeps failure history", test_overload_keeps_failure_history,
+      fixtures);
+  run("output check on silent input", test_output_check_on_silent_input,
+      fixtures);
+  run("output check allows delayed output",
+      test_output_check_allows_delayed_output, fixtures);
+  run("runaway output opens the circuit", test_runaway_output_opens_circuit,
+      fixtures);
+  run("DPDFNet8 output check on stress audio",
+      test_output_check_passes_stress_audio, quality_model);
+  run("DPDFNet2 output check on stress audio",
+      test_output_check_passes_stress_audio, low_cpu_model);
+  run("resampled failure refresh", test_resampled_failure_refresh, fixtures);
+  if (!matched) {
+    std::cerr << "No processor test matched '" << filter << "'\n";
+    return 2;
+  }
   return passed ? 0 : 1;
 }

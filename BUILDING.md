@@ -128,6 +128,16 @@ Configure with `-DDPDFNET_BUILD_TESTS=ON`, build, and run `ctest --test-dir buil
 
 The test suite covers both bundled models, malformed model contracts, variable packet sizes, resampling, bypass transitions, timestamp jumps, failure circuit breakers, realtime overload pause/retry, filter lifecycle against real `libobs`, and loading the installed plugin from the build tree the way OBS does.
 
+For a processor change, build just its test executable. From the repository root you can select cases by a case-sensitive part of their name. A filter that matches nothing fails.
+
+```bash
+cmake --build build --target obs-dpdfnet-tests
+build/obs-dpdfnet-tests models/dpdfnet8_48khz_hr.onnx models/dpdfnet2_48khz_hr.onnx \
+  tests/fixtures/model-contract "packet size transitions"
+```
+
+Run `ctest --test-dir build -R '^processor$' --output-on-failure` for all processor cases. On headless Linux the full suite needs an X display for libobs (`xvfb-run -a ctest --test-dir build --output-on-failure`) and unprivileged user namespaces for the offline telemetry test.
+
 ### Processor timing benchmark
 
 Configure with `-DDPDFNET_BUILD_PROCESSOR_BENCHMARK=ON`. `dpdfnet-processor-benchmark` takes a bundled model's path and the OBS sample rate and reports how long each 10 ms packet took on ONNX Runtime FP32. Pass `--ceva8` or `--ceva2` in place of the path to measure Ceva W7A8. On Windows include the OBS runtime's `bin/64bit` directory on `PATH`.
