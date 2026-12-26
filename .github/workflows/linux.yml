@@ -80,7 +80,7 @@ jobs:
         if: matrix.name == 'release'
         run: |
           python3 -m venv fixtures-venv
-          fixtures-venv/bin/pip install onnx==1.21.0
+          fixtures-venv/bin/pip install --no-compile onnx==1.21.0
           fixtures-venv/bin/python tests/generate_model_contract_fixtures.py \
             generated-fixtures
           diff -r tests/fixtures/model-contract generated-fixtures

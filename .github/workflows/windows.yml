@@ -89,8 +89,10 @@ jobs:
 
       - name: Verify generated model fixtures
         run: |
-          python -m pip install onnx==1.21.0
+          python -m pip install --no-compile onnx==1.21.0
+          if ($LASTEXITCODE -ne 0) { throw "Could not install ONNX for fixture generation" }
           python tests/generate_model_contract_fixtures.py build/generated-fixtures
+          if ($LASTEXITCODE -ne 0) { throw "Could not generate the model fixtures" }
           $expected = Get-ChildItem tests/fixtures/model-contract -Filter *.onnx
           $generatedFiles = Get-ChildItem build/generated-fixtures -Filter *.onnx
           $nameDrift = Compare-Object `
