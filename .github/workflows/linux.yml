@@ -58,9 +58,12 @@ jobs:
             echo "$OBS_SHA256  $archive" | sha256sum -c -
             packages=("./$archive" libsimde-dev)
           fi
+          if [ "${{ matrix.name }}" = release ]; then
+            packages+=(qemu-user)
+          fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build g++ "${packages[@]}" patchelf qemu-user xvfb
+            cmake ninja-build g++ "${packages[@]}" patchelf xvfb
 
       - name: Check pinned versions
         if: matrix.name == 'release'
