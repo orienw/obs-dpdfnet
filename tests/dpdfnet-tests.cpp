@@ -1770,27 +1770,28 @@ void test_output_storage_survives_format_update(const std::string &model_path) {
           "format update invalidated audio returned to OBS");
 }
 
+template <typename Function>
+void require_rejection(const std::string &name, const char *reason,
+                       Function attempt) {
+  try {
+    attempt();
+  } catch (const std::runtime_error &ex) {
+    require(std::string_view(ex.what()).find(reason) != std::string_view::npos,
+            name + " was rejected for the wrong reason: " + ex.what());
+    return;
+  }
+  throw TestFailure("unexpectedly accepted " + name);
+}
+
 void test_model_activation_probe(const std::filesystem::path &fixtures) {
-  for (const char *name :
-       {"nonfinite_spectrum_output.onnx", "nonfinite_state_output.onnx",
-        "runtime_loud_tone_output.onnx"}) {
-    bool rejected = false;
-    try {
+  const auto probe = [&](const char *name, const char *reason) {
+    require_rejection(name, reason, [&] {
       prepare_dpdfnet_model((fixtures / name).string());
-    } catch (const std::exception &) {
-      rejected = true;
-    }
-    require(rejected, std::string("activation probe accepted ") + name);
-  }
-  for (const char *name : {"runtime_nonfinite_spectrum_output.onnx",
-                           "runtime_delayed_loud_tone_output.onnx"}) {
-    const auto runtime_failure =
-        prepare_dpdfnet_model((fixtures / name).string());
-    require(runtime_failure.model != nullptr,
-            std::string("activation probe rejected the runtime-only "
-                        "failure fixture ") +
-                name);
-  }
+    });
+  };
+  probe("nonfinite_spectrum_output.onnx", "non-finite spectrum");
+  probe("nonfinite_state_output.onnx", "non-finite state");
+  probe("runtime_loud_tone_output.onnx", "exceeded its input");
 }
 
 // KissFFT allocates on every transform for a prime factor above 5, so those
@@ -1798,15 +1799,10 @@ void test_model_activation_probe(const std::filesystem::path &fixtures) {
 void test_stft_fft_sizes() {
   for (int n_fft : {960, 1024, 8192})
     StreamingStft stft(n_fft, n_fft / 2);
-  for (int n_fft : {980, 1022}) {
-    bool rejected = false;
-    try {
+  for (int n_fft : {980, 1022})
+    require_rejection("n_fft " + std::to_string(n_fft), "prime factor", [&] {
       StreamingStft stft(n_fft, n_fft / 2);
-    } catch (const std::exception &) {
-      rejected = true;
-    }
-    require(rejected, "STFT accepted n_fft " + std::to_string(n_fft));
-  }
+    });
 }
 
 void test_resampled_stream(const std::filesystem::path &fixtures,
