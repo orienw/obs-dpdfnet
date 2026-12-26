@@ -16,6 +16,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -26,9 +27,9 @@ public:
   using std::runtime_error::runtime_error;
 };
 
-void require(bool condition, const std::string &message) {
+void require(bool condition, std::string_view message) {
   if (!condition)
-    throw TestFailure(message);
+    throw TestFailure(std::string(message));
 }
 
 bool nearly_equal(float left, float right, float tolerance = 1e-6f) {
@@ -310,19 +311,18 @@ void test_utf8_model_path(const std::filesystem::path &fixtures) {
 void check_packet_drain(const std::string &model_path, uint32_t rate,
                         const std::vector<uint32_t> &sizes, uint64_t gap_ns = 0,
                         uint64_t jitter_ns = 0) {
-  auto processor = make_processor(model_path, rate, 2);
+  DpdfnetProcessor processor;
+  processor.set_format(rate, 2);
+  processor.replace_model(prepare_dpdfnet_model(model_path));
+  const auto *model = processor.model();
+  auto resamplers =
+      prepare_dpdfnet_resamplers(rate, model->sample_rate(), model->hop_size());
+  const size_t prefill = resamplers.prefill_frames();
+  const uint64_t latency = resamplers.delay_ns();
+  processor.replace_resamplers(std::move(resamplers));
   DpdfnetControls controls;
   controls.bypass = true;
   processor.set_controls(controls);
-  size_t prefill = 0;
-  uint64_t latency = 0;
-  if (rate != static_cast<uint32_t>(processor.model()->sample_rate())) {
-    auto resamplers = prepare_dpdfnet_resamplers(
-        rate, processor.model()->sample_rate(), processor.model()->hop_size());
-    prefill = resamplers.prefill_frames();
-    latency = resamplers.delay_ns();
-    processor.replace_resamplers(std::move(resamplers));
-  }
   std::array<std::deque<float>, 2> expected;
   for (auto &channel : expected)
     channel.resize(prefill, 0.0f);
@@ -355,6 +355,8 @@ void check_packet_drain(const std::string &model_path, uint32_t rate,
     require(!result.passed_through() && result.event == DpdfnetEvent::None,
             "valid packet stream failed open at callback " +
                 std::to_string(index));
+    require(result.inference_hops == result.processed_hops,
+            "bypass skipped inference on a processed hop");
     if (result.disposition == DpdfnetDisposition::Processed) {
       require(result.frames && result.frames <= DPDFNET_MAX_REALTIME_PACKET_FRAMES,
               "drained output exceeded its realtime buffer");
@@ -376,7 +378,6 @@ void check_packet_drain(const std::string &model_path, uint32_t rate,
       ++outputs;
     }
   }
-  const auto *model = processor.model();
   const uint64_t startup = static_cast<uint64_t>(
       model->n_fft() + model->hop_size() * model->output_delay_hops());
   const uint64_t bound = (startup * rate + model->sample_rate() - 1) /
@@ -2973,12 +2974,13 @@ int main(int argc, char **argv) {
   passed = run_test("variable packets and aligned bypass",
                     [&] { test_variable_packets_and_bypass(quality_model); }) &&
            passed;
+  // The long bypass streams need the bundled models' frame, hop and delay.
+  // Inverting the delayed spectrum makes any wet audio leaking through audible.
+  const auto inverted = (fixtures / "valid_delayed_negation.onnx").string();
   passed = run_test("packet size transitions",
-                    [&] { test_packet_size_transitions(low_cpu_model); }) && passed;
+                    [&] { test_packet_size_transitions(inverted); }) && passed;
   passed = run_test("jittered packet size transitions",
-                    [&] {
-                      test_jittered_packet_size_transitions(low_cpu_model);
-                    }) &&
+                    [&] { test_jittered_packet_size_transitions(inverted); }) &&
            passed;
   passed = run_test("packet size transitions with clock jitter",
                     [&] {
