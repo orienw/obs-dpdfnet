@@ -47,6 +47,7 @@ namespace filter_test_instrumentation {
 thread_local bool callback_scope = false;
 std::atomic<uint64_t> callback_allocations{0};
 std::atomic<uint64_t> callback_deallocations{0};
+std::atomic<uint64_t> synchronous_logs{0};
 
 #ifdef DPDFNET_WRAP_C_ALLOCATIONS
 extern "C" {
@@ -246,42 +247,21 @@ public:
   CallbackScope &operator=(const CallbackScope &) = delete;
 };
 
-// Counts logs written on the audio callback. Install it before obs_startup,
-// like LogCapture.
-class CallbackLogProbe {
-public:
-  CallbackLogProbe() {
-    base_get_log_handler(&previous_handler_, &previous_parameter_);
-    base_set_log_handler(handle_log, this);
+struct CallbackCounts {
+  uint64_t allocations =
+      filter_test_instrumentation::callback_allocations.load();
+  uint64_t frees = filter_test_instrumentation::callback_deallocations.load();
+  uint64_t logs = filter_test_instrumentation::synchronous_logs.load();
+
+  void check(const std::string &operation) const {
+    require(filter_test_instrumentation::callback_allocations.load() ==
+                allocations,
+            operation + " allocated memory");
+    require(filter_test_instrumentation::callback_deallocations.load() == frees,
+            operation + " freed memory");
+    require(filter_test_instrumentation::synchronous_logs.load() == logs,
+            operation + " logged synchronously");
   }
-
-  ~CallbackLogProbe() {
-    base_set_log_handler(previous_handler_, previous_parameter_);
-  }
-
-  CallbackLogProbe(const CallbackLogProbe &) = delete;
-  CallbackLogProbe &operator=(const CallbackLogProbe &) = delete;
-
-  uint64_t synchronous_logs() const {
-    return synchronous_logs_.load(std::memory_order_relaxed);
-  }
-
-private:
-  static void handle_log(int level, const char *message, va_list arguments,
-                         void *parameter) {
-    auto *probe = static_cast<CallbackLogProbe *>(parameter);
-    if (filter_test_instrumentation::callback_scope) {
-      probe->synchronous_logs_.fetch_add(1, std::memory_order_relaxed);
-    }
-    if (probe->previous_handler_) {
-      probe->previous_handler_(level, message, arguments,
-                               probe->previous_parameter_);
-    }
-  }
-
-  log_handler_t previous_handler_ = nullptr;
-  void *previous_parameter_ = nullptr;
-  std::atomic<uint64_t> synchronous_logs_{0};
 };
 
 // Collects every log line, including ones libobs writes from other threads.
@@ -319,6 +299,8 @@ public:
 private:
   static void handle_log(int level, const char *message, va_list arguments,
                          void *parameter) {
+    if (filter_test_instrumentation::callback_scope)
+      ++filter_test_instrumentation::synchronous_logs;
     auto *capture = static_cast<LogCapture *>(parameter);
     char line[1024];
     va_list copy;
@@ -714,10 +696,7 @@ void test_backend_switch(const std::filesystem::path &quality_model,
     obs_data_set_string(settings, "model_selection", selection);
     dpdfnet_filter_info.update(filter.get(), settings);
     check(available ? "Ceva W7A8" : "ONNX Runtime FP32");
-    const auto before =
-        filter_test_instrumentation::callback_allocations.load();
-    const auto before_free =
-        filter_test_instrumentation::callback_deallocations.load();
+    const CallbackCounts before;
     for (int i = 0; i < 60; ++i, ++input_index) {
       if (i == 15 || i == 18 || i == 28 || i == 45) {
         obs_data_set_bool(settings, "fast_mode", i == 18 || i == 45);
@@ -740,11 +719,7 @@ void test_backend_switch(const std::filesystem::path &quality_model,
                     out->timestamp == packet.timestamp - 5 * PACKET_DURATION_NS,
                 "live engine or model switch lost audio");
     }
-    require(filter_test_instrumentation::callback_allocations.load() == before,
-            "bundled backend allocated on the audio callback");
-    require(filter_test_instrumentation::callback_deallocations.load() ==
-                before_free,
-            "model switch freed storage on the audio callback");
+    before.check("bundled model switch");
   }
   // Same path, explicitly selected as custom. It must load the ONNX file.
   obs_data_set_string(settings, "model_selection", DPDFNET_MODEL_CUSTOM);
@@ -856,10 +831,7 @@ void test_prepared_cold_changes(const std::filesystem::path &fixtures) {
     DpdfnetControls controls;
     controls.input_channel = 1;
     controls.bypass = true;
-    const auto allocations =
-        filter_test_instrumentation::callback_allocations.load();
-    const auto frees =
-        filter_test_instrumentation::callback_deallocations.load();
+    const CallbackCounts before;
     {
       // These are the settings operations performed under the audio mutex.
       CallbackScope scope;
@@ -870,11 +842,7 @@ void test_prepared_cold_changes(const std::filesystem::path &fixtures) {
       else
         retired = processor.replace_model(std::move(replacement), &spare);
     }
-    require(filter_test_instrumentation::callback_allocations.load() ==
-                    allocations &&
-                filter_test_instrumentation::callback_deallocations.load() ==
-                    frees,
-            "cold change allocated or freed storage inside the audio lock");
+    before.check("cold change under the audio lock");
     require(spare.audio[0].size() == DPDFNET_MAX_REALTIME_PACKET_FRAMES + 1,
             "cold change did not return the displaced storage");
   }
@@ -903,8 +871,7 @@ void test_empty_custom_model_error() {
   require_cached_error();
 }
 
-void test_direct_callbacks(const std::string &model_path,
-                           const CallbackLogProbe &log_probe) {
+void test_direct_callbacks(const std::string &model_path) {
   ObsData settings;
   configure_custom_model(settings, model_path);
   ObsSource source(obs_source_create_private(TEST_SOURCE_ID,
@@ -1039,9 +1006,7 @@ void test_direct_callbacks(const std::string &model_path,
   // 4.5 s of callbacks, so the load meter's 4 s window rolls over inside
   // the scope too.
   constexpr uint64_t steady_packets = 450;
-  const uint64_t steady_allocations_before =
-      filter_test_instrumentation::callback_allocations.load(
-          std::memory_order_relaxed);
+  const CallbackCounts steady_before;
   uint64_t steady_processed = 0;
   for (uint64_t packet = 8; packet < 8 + steady_packets; ++packet) {
     struct obs_audio_data steady =
@@ -1056,9 +1021,7 @@ void test_direct_callbacks(const std::string &model_path,
   }
   require(steady_processed == steady_packets,
           "steady-state callbacks did not all produce processed audio");
-  require(filter_test_instrumentation::callback_allocations.load(
-              std::memory_order_relaxed) == steady_allocations_before,
-          "steady-state processing allocated on the audio callback");
+  steady_before.check("steady-state processing");
 
   // Reset clears the timing epoch, so the meter disappears until new audio is
   // processed.
@@ -1085,10 +1048,7 @@ void test_direct_callbacks(const std::string &model_path,
   }
   oversized.timestamp =
       steady_start + (8 + steady_packets) * PACKET_DURATION_NS;
-  const uint64_t oversized_allocations_before =
-      filter_test_instrumentation::callback_allocations.load(
-          std::memory_order_relaxed);
-  const uint64_t oversized_logs_before = log_probe.synchronous_logs();
+  const CallbackCounts oversized_before;
   struct obs_audio_data *oversized_output = nullptr;
   {
     CallbackScope callback_scope;
@@ -1106,11 +1066,7 @@ void test_direct_callbacks(const std::string &model_path,
       require(plane[i] == (i < 2400 ? 0.0f : levels[ch]),
               "oversized callback lost the reset silence or original audio");
   }
-  require(filter_test_instrumentation::callback_allocations.load(
-              std::memory_order_relaxed) == oversized_allocations_before,
-          "oversized callback allocated on the audio callback");
-  require(log_probe.synchronous_logs() == oversized_logs_before,
-          "oversized callback logged synchronously on the audio callback");
+  oversized_before.check("oversized callback");
   {
     ObsProperties properties(dpdfnet_filter_info.get_properties(filter.get()));
     obs_property_t *status = obs_properties_get(properties, "status_info");
@@ -1124,21 +1080,12 @@ void test_direct_callbacks(const std::string &model_path,
 
   reset_audio(SPEAKERS_STEREO, 44100);
   struct obs_audio_data mismatch = storage.direct_packet(5000000000ULL);
-  const uint64_t allocations_before =
-      filter_test_instrumentation::callback_allocations.load(
-          std::memory_order_relaxed);
-  const uint64_t logs_before = log_probe.synchronous_logs();
+  const CallbackCounts mismatch_before;
   {
     CallbackScope callback_scope;
     (void)dpdfnet_filter_info.filter_audio(filter.get(), &mismatch);
   }
-  const uint64_t allocations_after =
-      filter_test_instrumentation::callback_allocations.load(
-          std::memory_order_relaxed);
-  require(allocations_after == allocations_before,
-          "sample-rate transition allocated on the audio callback");
-  require(log_probe.synchronous_logs() == logs_before,
-          "sample-rate mismatch logged synchronously on the audio callback");
+  mismatch_before.check("sample-rate transition");
 
   reset_audio(SPEAKERS_STEREO);
   dpdfnet_filter_info.update(filter.get(), settings);
@@ -1672,10 +1619,7 @@ void test_failed_resampled_channel_switch(
   const auto peak = [&] {
     float maximum = 0.0f;
     size_t processed = 0;
-    const auto allocations =
-        filter_test_instrumentation::callback_allocations.load();
-    const auto frees =
-        filter_test_instrumentation::callback_deallocations.load();
+    const CallbackCounts before;
     for (int n = 0; n < 24; ++n) {
       auto input = storage.direct_packet(timestamp);
       timestamp += uint64_t{PACKET_FRAMES} * 1'000'000'000 / rate;
@@ -1693,12 +1637,7 @@ void test_failed_resampled_channel_switch(
         maximum = std::max(maximum, std::abs(samples[i]));
       processed += output->frames;
     }
-    require(filter_test_instrumentation::callback_allocations.load() ==
-                    allocations &&
-                filter_test_instrumentation::callback_deallocations.load() ==
-                    frees,
-            "resampled channel switch allocated or freed storage on the audio "
-            "callback");
+    before.check("resampled channel switch");
     require(processed >= 10 * PACKET_FRAMES, "too little resampled audio");
     return maximum;
   };
@@ -1912,7 +1851,6 @@ int main(int argc, char **argv) {
   // with another handler's parameter. Install both before obs_startup starts
   // any thread, and keep them until after obs_shutdown.
   LogCapture logs;
-  CallbackLogProbe log_probe;
   bool started = false;
   try {
 #if DPDFNET_COUNT_ALLOCATIONS
@@ -1962,7 +1900,7 @@ int main(int argc, char **argv) {
     }
     test_prepared_cold_changes(argv[2]);
     test_empty_custom_model_error();
-    test_direct_callbacks(model.string(), log_probe);
+    test_direct_callbacks(model.string());
     test_obs_lifecycle(model.string());
     test_failed_inference_counts_toward_load(argv[2], logs);
     test_status_transitions(argv[2]);
