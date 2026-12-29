@@ -55,7 +55,8 @@ if(arm64)
   list(APPEND patches "${CMAKE_CURRENT_SOURCE_DIR}/arm64.patch")
   find_path(SIMDE_INCLUDE_DIR simde/x86/avx2.h HINTS "${SIMDe_INCLUDE_DIR}" REQUIRED)
 else()
-  list(APPEND patches "${CMAKE_CURRENT_SOURCE_DIR}/vnni.patch")
+  list(APPEND patches "${CMAKE_CURRENT_SOURCE_DIR}/vnni.patch"
+                      "${CMAKE_CURRENT_SOURCE_DIR}/affine.patch")
   include(CheckCSourceCompiles)
   include(CMakePushCheckState)
   cmake_push_check_state(RESET)
@@ -100,7 +101,7 @@ if(NOT arm64)
   # assembly. The build host itself need not support AVX-VNNI.
   cmake_push_check_state(RESET)
   set(CMAKE_REQUIRED_FLAGS "-mavx2 -mfma -mavxvnni")
-  set(CMAKE_REQUIRED_INCLUDES "${src}/private" "${src}/common")
+  set(CMAKE_REQUIRED_INCLUDES "${src}/private" "${src}/common" "${CMAKE_CURRENT_SOURCE_DIR}")
   set(CMAKE_REQUIRED_DEFINITIONS -DDPDF_MODEL_SIZE=8 -DDPDF_X86_DISPATCH -DDPDF_HAS_AVX_VNNI)
   set(CMAKE_REQUIRED_LIBRARIES m)
   check_c_source_compiles([=[
@@ -177,6 +178,19 @@ if(TARGET ceva-avx512)
     add_test(NAME ceva-gates COMMAND ceva-gates-test)
     set_tests_properties(ceva-gates PROPERTIES SKIP_RETURN_CODE 77)
   endif()
+endif()
+
+if(DPDFNET_BUILD_TESTS AND NOT arm64 AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # Ceva's scalar oracle uses mmap guard pages around the packed weights.
+  enable_testing()
+  add_executable(ceva-int8-test "${upstream}/tests/int8_contract.c")
+  target_include_directories(ceva-int8-test PRIVATE "${src}/private")
+  target_compile_options(ceva-int8-test PRIVATE -include "${src}/private/namespace8.h"
+    -ffp-contract=off -frounding-math)
+  target_compile_definitions(ceva-int8-test PRIVATE DPDF_X86_DISPATCH)
+  target_link_libraries(ceva-int8-test PRIVATE dpdfnet-ceva)
+  add_test(NAME ceva-int8 COMMAND ceva-int8-test)
+  set_tests_properties(ceva-int8 PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 if(WIN32)

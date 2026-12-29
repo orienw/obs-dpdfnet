@@ -1,0 +1,21 @@
+--- a/src/common/int8_kernels.inc
++++ b/src/common/int8_kernels.inc
+@@ -464,2 +464,9 @@
++/* Modified by obs-dpdfnet to fuse the 64-input GRU projections. */
++#include "affine64.h"
++
+ void DPDF_QAFFINE_IMPL(const dpdf_qmatrix *q,const float *x,const float *bias,float *y,int m) {
++    if (q->k==64 && q->n==192) {
++        affine64(q,NULL,x,bias,NULL,y,NULL,m);
++        return;
++    }
+ #ifndef DPDF_DISABLE_QAFFINE_ROW
+@@ -480,4 +487,8 @@
+     }
++    if (q0->k==64 && q0->n==192) {
++        affine64(q0,q1,x,bias0,bias1,y0,y1,m);
++        return;
++    }
+     int8_t activation[48*512]; float scales[48]; int zp[48];
+     const int k=q0->k,n=q0->n;
+     if (k==64) {
