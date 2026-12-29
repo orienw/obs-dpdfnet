@@ -972,6 +972,8 @@ public:
         text << ", " << khz(snapshot.model_rate) << " kHz native";
       text << ", " << frame_ms << " ms frame, " << hop_ms << " ms hop";
       text << "\nBackend: " << model->backend_name();
+      if (const char *optimizations = model->cpu_optimizations())
+        text << "\nCPU optimizations: " << optimizations;
       const double delay_ms = (model->output_delay_hops() * snapshot.hop_size +
                                snapshot.n_fft - snapshot.hop_size) *
                               1000.0 / snapshot.model_rate;

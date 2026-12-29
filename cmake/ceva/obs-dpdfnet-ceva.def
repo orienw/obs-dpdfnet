@@ -1,6 +1,7 @@
 LIBRARY obs-dpdfnet-ceva.dll
 EXPORTS
   dpdfnet_ceva_create
+  dpdfnet_ceva_cpu_optimizations
   dpdfnet_cpu_supported
   dpdfnet_get_model_info
   dpdfnet_create

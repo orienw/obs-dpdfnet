@@ -677,6 +677,22 @@ void test_backend_switch(const std::filesystem::path &quality_model,
                 details.find(std::string("\nBackend: ") + backend + "\n") !=
                     std::string::npos,
             "wrong active backend: " + summary + "\n" + details);
+    require(summary.find("CPU optimizations") == std::string::npos,
+            "CPU details leaked into the status summary");
+    const bool native =
+        available && !custom && obs_data_get_bool(settings, "fast_mode");
+    if (native) {
+#if defined(__aarch64__)
+      const char *expected = "\nCPU optimizations: NEON dot product\n";
+#else
+      const char *expected = "\nCPU optimizations: AVX2, FMA";
+#endif
+      require(details.find(expected) != std::string::npos,
+              "missing Ceva CPU optimizations: " + details);
+    } else {
+      require(details.find("CPU optimizations") == std::string::npos,
+              "ONNX still reports Ceva CPU optimizations: " + details);
+    }
     require(obs_property_visible(obs_properties_get(props, "fast_mode")) ==
                 (available && !custom),
             "faster processing is not offered exactly when it can be used");
@@ -685,7 +701,7 @@ void test_backend_switch(const std::filesystem::path &quality_model,
                             0) == 0,
               "wrong bundled model: " + summary);
     // Both native models report the same backend name in OBS.
-    if (available && !custom && obs_data_get_bool(settings, "fast_mode"))
+    if (native)
       require(dpdfnet_select_backend(selection, true) ==
                   (low_cpu ? DpdfnetBackend::Ceva2 : DpdfnetBackend::Ceva8),
               "Faster processing selected the wrong model size");

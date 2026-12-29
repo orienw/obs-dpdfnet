@@ -51,6 +51,7 @@ public:
   const char *backend_name() const {
     return backend_ == DpdfnetBackend::Onnx ? "ONNX Runtime FP32" : "Ceva W7A8";
   }
+  const char *cpu_optimizations() const { return cpu_optimizations_; }
 
 protected:
   DpdfnetInference(const std::filesystem::path &path, DpdfnetBackend backend);
@@ -71,6 +72,7 @@ protected:
   int output_delay_hops_ = 0;
   std::string name_;
   std::string profile_;
+  const char *cpu_optimizations_ = nullptr;
 
 private:
   virtual void run(std::vector<float> &next_state) = 0;

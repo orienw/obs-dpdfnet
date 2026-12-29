@@ -26,7 +26,7 @@ cmake --install build/ceva --prefix "$PWD/build/ceva-sdk"
 
 Then configure the plugin with `-DDPDFNET_ENABLE_CEVA=ON` and `"-DDPDFNET_CEVA_SDK=$PWD\build\ceva-sdk"`. The DLL contains both models' weights and installs alongside the plugin.
 
-The Windows x64 and Apple silicon release workflows include Ceva. **Faster processing** starts on and selects Ceva W7A8. Turning it off selects ONNX Runtime FP32. Custom models, builds without Ceva, and CPUs without the required instructions use FP32 and do not show the setting. **Show details** names the backend in use. Compare `dpdfnet-processor-benchmark --ceva8 48000` with the same command using the bundled DPDFNet8 ONNX path. Use `--ceva2` for DPDFNet2. Distribution terms for native-enabled builds are in [THIRD_PARTY.md](THIRD_PARTY.md).
+The Windows x64 and Apple silicon release workflows include Ceva. **Faster processing** starts on and selects Ceva W7A8. Turning it off selects ONNX Runtime FP32. Custom models, builds without Ceva, and CPUs without the required instructions use FP32 and do not show the setting. **Show details** names the backend and lists the CPU optimizations selected by Ceva. Compare `dpdfnet-processor-benchmark --ceva8 48000` with the same command using the bundled DPDFNet8 ONNX path. Use `--ceva2` for DPDFNet2. Distribution terms for native-enabled builds are in [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## CMake builds
 

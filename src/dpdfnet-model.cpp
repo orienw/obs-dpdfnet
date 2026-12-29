@@ -442,6 +442,7 @@ public:
     if (!context_)
       throw std::runtime_error("could not create the Ceva inference context");
 
+    cpu_optimizations_ = dpdfnet_ceva_cpu_optimizations();
     name_ = info->name;
     sample_rate_ = static_cast<int>(info->sample_rate);
     hop_size_ = static_cast<int>(info->hop_samples);
