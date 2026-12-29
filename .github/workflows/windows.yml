@@ -131,6 +131,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Could not configure the Ceva DLL" }
           cmake --build build/ceva
           if ($LASTEXITCODE -ne 0) { throw "Could not build the Ceva DLL" }
+          # The VEX encoding (C4 prefix) works without AVX-512.
+          $code = & "$llvmBin/llvm-objdump.exe" -d build/ceva/obs-dpdfnet-ceva.dll
+          if ($LASTEXITCODE -ne 0 -or !($code -match ':\s+c4\s+.*\bvpdpbusd\b')) {
+            throw "The Ceva DLL is missing the AVX-VNNI dot product"
+          }
           $sdk = Join-Path $PWD 'build/ceva-sdk'
           cmake --install build/ceva --prefix $sdk
           if ($LASTEXITCODE -ne 0) { throw "Could not install the Ceva SDK" }

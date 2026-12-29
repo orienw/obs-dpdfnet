@@ -76,6 +76,23 @@ endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${patches})
 set(src "${stage}/src")
 
+if(NOT arm64)
+  # Compile the kernel to check both its intrinsics and its explicit VEX
+  # assembly. The build host itself need not support AVX-VNNI.
+  include(CheckCSourceCompiles)
+  include(CMakePushCheckState)
+  cmake_push_check_state(RESET)
+  set(CMAKE_REQUIRED_FLAGS "-mavx2 -mfma -mavxvnni")
+  set(CMAKE_REQUIRED_INCLUDES "${src}/private" "${src}/common")
+  set(CMAKE_REQUIRED_DEFINITIONS -DDPDF_MODEL_SIZE=8 -DDPDF_X86_DISPATCH -DDPDF_HAS_AVX_VNNI)
+  set(CMAKE_REQUIRED_LIBRARIES m)
+  check_c_source_compiles([=[
+    #include "int8_vnni.c"
+    int main(void) { return __builtin_cpu_supports("avxvnni"); }
+  ]=] DPDFNET_COMPILER_HAS_AVX_VNNI)
+  cmake_pop_check_state()
+endif()
+
 foreach(size IN ITEMS 2 8)
   set(weights${size} "${upstream}/models/dpdfnet${size}_48khz_hr/weights.f32")
   add_library(ceva${size} OBJECT
@@ -86,6 +103,10 @@ foreach(size IN ITEMS 2 8)
     target_include_directories(ceva${size} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${SIMDE_INCLUDE_DIR}")
   else()
     target_sources(ceva${size} PRIVATE "${src}/common/fp16.c")
+    if(DPDFNET_COMPILER_HAS_AVX_VNNI)
+      target_sources(ceva${size} PRIVATE "${src}/common/int8_vnni.c")
+      target_compile_definitions(ceva${size} PRIVATE DPDF_HAS_AVX_VNNI)
+    endif()
   endif()
   set_target_properties(ceva${size} PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
   target_include_directories(ceva${size} PRIVATE "${upstream}/include" "${src}" "${src}/private")
@@ -100,6 +121,7 @@ if(arm64 AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 elseif(NOT arm64)
   set_source_files_properties("${src}/common/avx2.c" "${src}/common/int8.c"
     PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
+  set_source_files_properties("${src}/common/int8_vnni.c" PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mavxvnni")
   set_source_files_properties("${src}/common/fp16.c" PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
 endif()
 

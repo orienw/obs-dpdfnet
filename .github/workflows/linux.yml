@@ -131,6 +131,13 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           xvfb-run -a ctest --test-dir build --parallel 2 --output-on-failure
 
+      # Check the instructions even when the runner only exercises AVX2.
+      - name: Check that Ceva includes AVX-VNNI without requiring AVX-512
+        if: matrix.name == 'release'
+        run: |
+          python3 build/_deps/ceva_upstream-src/optimized_inference/tests/vnni_isa_contract.py \
+            objdump build/cmake/ceva/libobs-dpdfnet-ceva.a
+
       # Sandy Bridge has AVX but neither AVX2 nor FMA. The check exits with 77
       # when it finds Ceva unavailable, before it runs any model. The C library
       # on the 26.04 runner needs AVX2 itself, so this runs on 24.04.

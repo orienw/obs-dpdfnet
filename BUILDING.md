@@ -12,7 +12,9 @@ The Linux and macOS examples below enable Ceva with `-DDPDFNET_ENABLE_CEVA=ON`. 
 
 The [preserved Ceva source archive](https://github.com/orienw/obs-dpdfnet/releases/download/third-party-sources/ceva-dpdfnet-8f26a6e.tar.gz) contains the C code and weights from [ceva-ip/DPDFNet at 8f26a6e](https://github.com/ceva-ip/DPDFNet/tree/8f26a6edbd0199778c19af83ac91672b4ed48ed6). Extract it with `tar -xzf ceva-dpdfnet-8f26a6e.tar.gz`. Pass `-DFETCHCONTENT_SOURCE_DIR_CEVA_UPSTREAM=` with the full path to the extracted directory containing `optimized_inference/`, here or in the Windows DLL build below.
 
-ARM64 builds use the SIMDe headers required by libobs. The ARM integer kernels use native NEON dot products. Linux checks for the dot product extension at runtime. All Apple silicon Macs support it. On x64 the runtime checks for AVX2 and FMA.
+ARM64 builds use the SIMDe headers required by libobs. The ARM integer kernels use native NEON dot products. Linux checks for the dot product extension at runtime. All Apple silicon Macs support it.
+
+On Windows and Linux x64, Ceva requires AVX2 and FMA. If the toolchain supports AVX-VNNI, CMake builds an extra set of kernels for both models. Ceva checks the CPU when it creates the model and uses AVX-VNNI when available. Otherwise it uses AVX2.
 
 On Windows x64, build the C DLL with [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw), CMake and Ninja. Put LLVM-MinGW's `bin` on PATH first. The plugin itself builds with MSVC.
 
