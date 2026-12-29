@@ -35,7 +35,8 @@ Not part of the plugin.
   from `optimized_inference/`. The [preserved source archive](https://github.com/orienw/obs-dpdfnet/releases/download/third-party-sources/ceva-dpdfnet-8f26a6e.tar.gz)
   contains [ceva-ip/DPDFNet at 8f26a6e](https://github.com/ceva-ip/DPDFNet/tree/8f26a6edbd0199778c19af83ac91672b4ed48ed6).
   The patches in the plugin source tree's `cmake/ceva/` directory move
-  recurrent scratch storage into the model context and add the ARM64 port.
+  recurrent scratch storage into the model context, add the ARM64 port,
+  and reuse Ceva's four-row activation quantization in the AVX-VNNI kernels.
   The Apple silicon and Linux ARM64 port uses SIMDe for floating-point kernels
   and NEON signed dot products for quantized matrices. The x64 builds use
   the C intrinsics on Linux and Windows.

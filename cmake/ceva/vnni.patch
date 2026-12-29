@@ -1,0 +1,51 @@
+--- a/src/common/int8_kernels.inc
++++ b/src/common/int8_kernels.inc
+@@ -103,5 +103,5 @@
+ }
+
+-#ifndef DPDF_INT8_VNNI
++/* Modified by obs-dpdfnet to batch four rows on AVX-VNNI as well as AVX2. */
+ /* Four independent K64 rows: exact divisions and original packing order. */
+ static void quantize4_64(const float *input,int8_t *output,float *scales,int *zps) {
+@@ -162,5 +162,4 @@
+     }
+ }
+-#endif
+
+ #ifndef DPDF_DISABLE_QAFFINE_ROW
+@@ -342,17 +341,9 @@
+     int8_t activation[48*512]; float scales[48]; int zp[48];
+     const int k=q->k,n=q->n;
+-#if DPDF_MODEL_SIZE == 2 || !defined(DPDF_INT8_VNNI)
+     if (k==64) {
+-        #ifndef DPDF_INT8_VNNI
+         for (int r=0;r<m;r+=4) quantize4_64(x+r*64,activation+r*64,scales+r,zp+r);
+-#else
+-        for (int r=0;r<m;++r) quantize64(x+r*64,activation+r*64,scales+r,zp+r);
+-#endif
+     } else {
+         for (int r=0;r<m;++r) quantize(x+r*k,activation+r*k,k,scales+r,zp+r);
+     }
+-#else
+-    for (int r=0;r<m;++r) quantize(x+r*k,activation+r*k,k,scales+r,zp+r);
+-#endif
+ #ifdef DPDF_USE_QPAIR_FUSED64
+     if (k==64) {
+@@ -490,17 +481,9 @@
+     int8_t activation[48*512]; float scales[48]; int zp[48];
+     const int k=q0->k,n=q0->n;
+-#if DPDF_MODEL_SIZE == 2 || !defined(DPDF_INT8_VNNI)
+     if (k==64) {
+-        #ifndef DPDF_INT8_VNNI
+         for (int r=0;r<m;r+=4) quantize4_64(x+r*64,activation+r*64,scales+r,zp+r);
+-#else
+-        for (int r=0;r<m;++r) quantize64(x+r*64,activation+r*64,scales+r,zp+r);
+-#endif
+     } else {
+         for (int r=0;r<m;++r) quantize(x+r*k,activation+r*k,k,scales+r,zp+r);
+     }
+-#else
+-    for (int r=0;r<m;++r) quantize(x+r*k,activation+r*k,k,scales+r,zp+r);
+-#endif
+ #ifdef DPDF_QPAIR_FUSED64
+     if (k==64) {
