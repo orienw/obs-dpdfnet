@@ -1,0 +1,34 @@
+--- a/src/private/int8_matrix.h
++++ b/src/private/int8_matrix.h
+@@ -12,4 +12,6 @@
+     int32_t *sum;
+     dpdf_qaffine_impl affine;
+     dpdf_qpair_impl pair;
++    /* Modified by obs-dpdfnet to retain the kernel selection made at packing. */
++    int avx512_vnni;
+ };
+--- a/src/common/int8.c
++++ b/src/common/int8.c
+@@ -1,3 +1,5 @@
+ /* Final W7A8 packing and one-time dispatch for the quantized kernels. */
++/* Modified by obs-dpdfnet for 16-column GRU weight tiles. */
++#include "matrix-avx512.h"
+ #include "internal.h"
+ #include <immintrin.h>
+@@ -15,4 +17,6 @@
+     dpdf_qmatrix *q=calloc(1,sizeof(*q)); if (!q) return NULL;
+     q->k=k; q->n=n;
++    q->avx512_vnni=dpdfnet_use_avx512_vnni();
++    const int wide=q->avx512_vnni && k==64 && n==192;
+     q->affine=dpdf_qaffine_avx2; q->pair=dpdf_qaffine_pair_avx2;
+ #ifdef DPDF_HAS_AVX_VNNI
+@@ -33,5 +37,7 @@
+             if (v< -63) v= -63;
+-            /* Each vector contains four K entries for each of eight outputs. */
+-            q->packed[(c/8)*k*8+(j/4)*32+(c%8)*4+j%4]=(int8_t)v;
++            if (wide)
++                q->packed[(c/16)*k*16+(j/4)*64+(c%16)*4+j%4]=(int8_t)v;
++            else
++                q->packed[(c/8)*k*8+(j/4)*32+(c%8)*4+j%4]=(int8_t)v;
+             q->sum[c]+=v;
+         }

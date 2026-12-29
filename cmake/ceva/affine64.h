@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#ifdef DPDF_HAS_AVX512_VNNI
+#include "matrix-avx512.h"
+#endif
+
 // Included by Ceva's AVX2 and AVX-VNNI kernels. Keep eight accumulators live
 // through zero-point correction and scaling, with no intermediate sum buffer.
 static inline __attribute__((always_inline)) void
@@ -45,6 +49,13 @@ tile64(const dpdf_qmatrix *q, const int8_t *x, const float *bias, float *y,
 
 static void project64(const dpdf_qmatrix *q, const int8_t *x, const float *bias,
                       float *y, const float *scales, const int *zp, int rows) {
+#ifdef DPDF_HAS_AVX512_VNNI
+  if (q->avx512_vnni) {
+    dpdfnet_project64_avx512(q->packed, q->sum, q->scale, x, bias, y, scales,
+                             zp, rows);
+    return;
+  }
+#endif
   int r = 0;
   for (; r + 4 <= rows; r += 4)
     tile64(q, x + r * 64, bias, y + r * 192, scales + r, zp + r, 4, 2);
