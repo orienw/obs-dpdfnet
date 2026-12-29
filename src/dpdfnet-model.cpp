@@ -6,6 +6,10 @@
 #include <dpdfnet-ceva.h>
 #endif
 
+#if defined(_M_X64) || defined(__x86_64__)
+#include <emmintrin.h>
+#endif
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -83,8 +87,24 @@ void validate_tensor_contract(const Ort::TypeInfo &type_info,
 }
 
 bool all_finite(const std::vector<float> &values) {
-  return std::all_of(values.begin(), values.end(),
-                     [](float value) { return std::isfinite(value); });
+  size_t i = 0;
+#if defined(_M_X64) || defined(__x86_64__)
+  // Scan the recurrent state four floats at a time with baseline SSE2.
+  // An all-ones exponent marks both infinities and NaNs.
+  const __m128i exponent = _mm_set1_epi32(0x7f800000);
+  for (; i + 4 <= values.size(); i += 4) {
+    const __m128i bits = _mm_castps_si128(_mm_loadu_ps(values.data() + i));
+    const __m128i invalid =
+        _mm_cmpeq_epi32(_mm_and_si128(bits, exponent), exponent);
+    if (_mm_movemask_epi8(invalid))
+      return false;
+  }
+#endif
+  for (; i < values.size(); ++i) {
+    if (!std::isfinite(values[i]))
+      return false;
+  }
+  return true;
 }
 
 OrtLoggingFunction onnxruntime_logger = nullptr;

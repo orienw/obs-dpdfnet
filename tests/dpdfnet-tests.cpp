@@ -1794,6 +1794,31 @@ void test_model_activation_probe(const std::filesystem::path &fixtures) {
   probe("runtime_loud_tone_output.onnx", "exceeded its input");
 }
 
+void test_model_finite_checks(const std::filesystem::path &fixtures) {
+  using Limits = std::numeric_limits<float>;
+  const auto check = [&](const char *name, const char *reason) {
+    DpdfnetModel model(fixtures / name);
+    float *input = model.input_spectrum();
+    const size_t size = model.spectrum_size();
+    // The last four-wide group and the two remaining spectrum values.
+    for (size_t i = size - 6; i < size; ++i)
+      input[i] = i % 2 ? Limits::max() : Limits::lowest();
+    model.enhance();
+
+    for (size_t i = size - 6; i < size; ++i) {
+      for (float value : {Limits::infinity(), -Limits::infinity(),
+                          Limits::quiet_NaN()}) {
+        input[i] = value;
+        require_rejection(name, reason, [&] { model.enhance(); });
+      }
+      input[i] = 0.0f;
+    }
+  };
+  check("valid_identity.onnx", "non-finite spectrum");
+  // The delayed model writes the input to its state before returning it.
+  check("valid_delayed_identity.onnx", "non-finite state");
+}
+
 // KissFFT allocates on every transform for a prime factor above 5, so those
 // sizes are refused.
 void test_stft_fft_sizes() {
@@ -2807,6 +2832,7 @@ int main(int argc, char **argv) {
       quality_model, low_cpu_model, fixtures);
   run("UTF-8 model path", test_utf8_model_path, fixtures);
   run("model activation probe", test_model_activation_probe, fixtures);
+  run("model finite checks", test_model_finite_checks, fixtures);
   run("STFT FFT sizes", test_stft_fft_sizes);
   run("mix all channels", test_mix_all_channels, fixtures);
   run("timestamp jump survives a failure", test_discontinuity_survives_failure,
