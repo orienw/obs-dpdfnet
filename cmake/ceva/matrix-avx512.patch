@@ -32,3 +32,16 @@
 +                q->packed[(c/8)*k*8+(j/4)*32+(c%8)*4+j%4]=(int8_t)v;
              q->sum[c]+=v;
          }
+--- a/src/common/int8_kernels.inc
++++ b/src/common/int8_kernels.inc
+@@ -562,4 +562,10 @@
+  size_t bytes=(size_t)rows*64*sizeof(float);uintptr_t a=(uintptr_t)x,b=(uintptr_t)y;
+  if(a<=b ? b-a<bytes : a-b<bytes) return 0;
++#ifdef DPDF_HAS_AVX512_VNNI
++ if(q->avx512_vnni) {
++    dpdfnet_cm64_avx512(q->packed,q->sum,q->scale,x,bias,y,rows);
++    return 1;
++ }
++#endif
+  for(int f=0;f<rows;f+=8) {
+   __m256 lows[8],highs[8];const __m256 zero=_mm256_setzero_ps();

@@ -202,16 +202,18 @@ if(TARGET ceva-avx512)
 endif()
 
 if(DPDFNET_BUILD_TESTS AND NOT arm64 AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  # Ceva's scalar oracle uses mmap guard pages around the packed weights.
+  # Ceva's reference tests use mmap guard pages around the packed weights.
   enable_testing()
-  add_executable(ceva-int8-test "${upstream}/tests/int8_contract.c")
-  target_include_directories(ceva-int8-test PRIVATE "${src}/private")
-  target_compile_options(ceva-int8-test PRIVATE -include "${src}/private/namespace8.h"
-    -ffp-contract=off -frounding-math)
-  target_compile_definitions(ceva-int8-test PRIVATE DPDF_X86_DISPATCH)
-  target_link_libraries(ceva-int8-test PRIVATE dpdfnet-ceva)
-  add_test(NAME ceva-int8 COMMAND ceva-int8-test)
-  set_tests_properties(ceva-int8 PROPERTIES SKIP_RETURN_CODE 77)
+  foreach(test IN ITEMS int8 cm)
+    add_executable(ceva-${test}-test "${upstream}/tests/${test}_contract.c")
+    target_include_directories(ceva-${test}-test PRIVATE "${src}/private")
+    target_compile_options(ceva-${test}-test PRIVATE -include "${src}/private/namespace8.h"
+      -ffp-contract=off -frounding-math)
+    target_compile_definitions(ceva-${test}-test PRIVATE DPDF_X86_DISPATCH)
+    target_link_libraries(ceva-${test}-test PRIVATE dpdfnet-ceva)
+    add_test(NAME ceva-${test} COMMAND ceva-${test}-test)
+    set_tests_properties(ceva-${test} PROPERTIES SKIP_RETURN_CODE 77)
+  endforeach()
 endif()
 
 if(WIN32)
