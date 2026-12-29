@@ -1,0 +1,14 @@
+--- a/src/common/dpdf_dprnn.c
++++ b/src/common/dpdf_dprnn.c
+@@ -1,3 +1,5 @@
+ /* Modified by obs-dpdfnet to keep DPRNN scratch in the model context. */
++/* Modified by obs-dpdfnet to select AVX-512F gates at block creation. */
++#include "gates-avx512.h"
+ #include "internal.h"
+ #include <math.h>
+@@ -63,4 +65,5 @@
+ #ifdef DPDF_X86_DISPATCH
+     if (tier == DPDF_AVX2) { b->affine = dpdf_affine_avx2; b->gates = dpdf_gates_avx2; b->norm = dpdf_norm_residual_avx2; }
++    if (tier == DPDF_AVX2 && dpdfnet_use_avx512f()) b->gates = dpdfnet_gates_avx512;
+ #endif
+     memcpy(b->w, w, count * sizeof(float));

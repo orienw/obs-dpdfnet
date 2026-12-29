@@ -126,16 +126,16 @@ jobs:
           $env:PATH = "$llvmBin;$env:PATH"
           "LLVM_MINGW_BIN=$llvmBin" | Out-File $env:GITHUB_ENV -Append
           cmake -S cmake/ceva -B build/ceva -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_C_COMPILER=$cc" `
+            -DDPDFNET_BUILD_TESTS=ON `
             "-DCMAKE_C_FLAGS=-g -gcodeview" `
             "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-s,--pdb=obs-dpdfnet-ceva.pdb,--Xlink=/pdbaltpath:obs-dpdfnet-ceva.pdb"
           if ($LASTEXITCODE -ne 0) { throw "Could not configure the Ceva DLL" }
           cmake --build build/ceva
           if ($LASTEXITCODE -ne 0) { throw "Could not build the Ceva DLL" }
-          # The VEX encoding (C4 prefix) works without AVX-512.
-          $code = & "$llvmBin/llvm-objdump.exe" -d build/ceva/obs-dpdfnet-ceva.dll
-          if ($LASTEXITCODE -ne 0 -or !($code -match ':\s+c4\s+.*\bvpdpbusd\b')) {
-            throw "The Ceva DLL is missing the AVX-VNNI dot product"
-          }
+          python tests/ceva-isa-test.py "$llvmBin/llvm-objdump.exe" build/ceva/obs-dpdfnet-ceva.dll
+          if ($LASTEXITCODE -ne 0) { throw "Ceva instruction check failed" }
+          ctest --test-dir build/ceva --no-tests=error --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "Ceva gate comparison failed" }
           $sdk = Join-Path $PWD 'build/ceva-sdk'
           cmake --install build/ceva --prefix $sdk
           if ($LASTEXITCODE -ne 0) { throw "Could not install the Ceva SDK" }
