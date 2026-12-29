@@ -12,7 +12,12 @@ tile64(const dpdf_qmatrix *q, const int8_t *x, const float *bias, float *y,
        const float *scales, const int *zp, int rows, int tiles) {
   for (int c = 0; c < 192; c += tiles * 8) {
     __m256i sums[8] = {0};
+    // Use the extra NEON registers for four steps. GCC spills at four on AVX2.
+#ifdef __aarch64__
+#pragma GCC unroll 4
+#else
 #pragma GCC unroll 2
+#endif
     for (int j = 0; j < 64; j += 4) {
       __m256i input[4];
       for (int r = 0; r < rows; ++r) {

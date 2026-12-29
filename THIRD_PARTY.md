@@ -37,7 +37,7 @@ Not part of the plugin.
   The patches in the plugin source tree's `cmake/ceva/` directory move
   recurrent scratch storage into the model context, add the ARM64 port,
   reuse Ceva's four-row activation quantization in the AVX-VNNI kernels,
-  and fuse the 64-input GRU projections on x64.
+  and fuse the 64-input GRU projections on x64 and ARM64.
   The Apple silicon and Linux ARM64 port uses SIMDe for floating-point kernels
   and NEON signed dot products for quantized matrices. The x64 builds use
   the C intrinsics on Linux and Windows. The optional AVX-512F GRU gates
