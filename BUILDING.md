@@ -14,7 +14,7 @@ The [preserved Ceva source archive](https://github.com/orienw/obs-dpdfnet/releas
 
 ARM64 builds use the SIMDe headers required by libobs. The ARM integer kernels use native NEON dot products. Linux checks for the dot product extension at runtime. All Apple silicon Macs support it.
 
-On Windows and Linux x64, Ceva requires AVX2 and FMA. CMake checks the toolchain separately for AVX-VNNI, AVX-512 VNNI and AVX-512F. Ceva selects each optimization at model creation when both the build and CPU support it. AVX-512 VNNI packs the 64 × 192 GRU weights in groups of 16 outputs and runs the 64 × 64 pointwise convolutions across 16 frequency bins at a time. The other integer projections can still use AVX-VNNI, and AVX-512F handles the GRU gates. Both bundled models keep AVX2 fallbacks.
+On Windows and Linux x64, Ceva requires AVX2 and FMA. CMake checks the toolchain separately for AVX-VNNI, AVX-512 VNNI and AVX-512F. Ceva selects each optimization at model creation when both the build and CPU support it. AVX-512 VNNI packs the 64 × 192 GRU weights in groups of 16 outputs and runs the 64 × 64 pointwise convolutions across 16 frequency bins at a time. The other integer projections can still use AVX-VNNI. AVX-512F handles the GRU gates and layer normalization, preserving the order of the double-precision sums. Both bundled models keep AVX2 fallbacks.
 
 On Windows x64, build the C DLL with [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw), CMake and Ninja. Put LLVM-MinGW's `bin` on PATH first. The plugin itself builds with MSVC.
 

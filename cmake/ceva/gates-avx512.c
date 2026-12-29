@@ -66,3 +66,61 @@ void dpdfnet_gates_avx512(const float *a, const float *b, const float *old,
     }
   }
 }
+
+// Gather four consecutive channels from eight independent rows. The mean
+// and variance must accumulate in double precision in the original order.
+static inline void channels4(const float *x, __m512d values[4]) {
+  __m128 a = _mm_loadu_ps(x), b = _mm_loadu_ps(x + 64);
+  __m128 c = _mm_loadu_ps(x + 128), d = _mm_loadu_ps(x + 192);
+  __m128 e = _mm_loadu_ps(x + 256), f = _mm_loadu_ps(x + 320);
+  __m128 g = _mm_loadu_ps(x + 384), h = _mm_loadu_ps(x + 448);
+  _MM_TRANSPOSE4_PS(a, b, c, d);
+  _MM_TRANSPOSE4_PS(e, f, g, h);
+  values[0] = _mm512_cvtps_pd(_mm256_set_m128(e, a));
+  values[1] = _mm512_cvtps_pd(_mm256_set_m128(f, b));
+  values[2] = _mm512_cvtps_pd(_mm256_set_m128(g, c));
+  values[3] = _mm512_cvtps_pd(_mm256_set_m128(h, d));
+}
+
+void dpdfnet_norm_avx512(float *out, const float *x, const float *skip,
+                         const float *scale, const float *bias, float eps,
+                         int rows) {
+  // Each DPRNN block has 40 or 48 frequency bins and 64 channels.
+  const __m512d reciprocal = _mm512_set1_pd(1.0 / 64);
+  for (int r = 0; r < rows; r += 8) {
+    __m512d mean = _mm512_setzero_pd(), variance = _mm512_setzero_pd();
+    __m512d v[4];
+    for (int c = 0; c < 64; c += 4) {
+      channels4(x + r * 64 + c, v);
+      for (int i = 0; i < 4; ++i)
+        mean = _mm512_add_pd(mean, v[i]);
+    }
+    mean = _mm512_mul_pd(mean, reciprocal);
+    for (int c = 0; c < 64; c += 4) {
+      channels4(x + r * 64 + c, v);
+      for (int i = 0; i < 4; ++i) {
+        const __m512d d = _mm512_sub_pd(v[i], mean);
+        variance = _mm512_add_pd(variance, _mm512_mul_pd(d, d));
+      }
+    }
+    variance =
+        _mm512_add_pd(_mm512_mul_pd(variance, reciprocal), _mm512_set1_pd(eps));
+    const __m512d inv =
+        _mm512_div_pd(_mm512_set1_pd(1), _mm512_sqrt_pd(variance));
+    float means[8], invs[8];
+    _mm256_storeu_ps(means, _mm512_cvtpd_ps(mean));
+    _mm256_storeu_ps(invs, _mm512_cvtpd_ps(inv));
+    for (int t = 0; t < 8; ++t) {
+      for (int c = 0; c < 64; c += 16) {
+        const int off = (r + t) * 64 + c;
+        __m512 y =
+            _mm512_sub_ps(_mm512_loadu_ps(x + off), _mm512_set1_ps(means[t]));
+        y = _mm512_mul_ps(y, _mm512_set1_ps(invs[t]));
+        y = _mm512_mul_ps(y, _mm512_loadu_ps(scale + c));
+        y = _mm512_add_ps(y, _mm512_loadu_ps(bias + c));
+        _mm512_storeu_ps(out + off,
+                         _mm512_add_ps(y, _mm512_loadu_ps(skip + off)));
+      }
+    }
+  }
+}

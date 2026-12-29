@@ -40,9 +40,9 @@ Not part of the plugin.
   and fuse the 64-input GRU projections on x64.
   The Apple silicon and Linux ARM64 port uses SIMDe for floating-point kernels
   and NEON signed dot products for quantized matrices. The x64 builds use
-  the C intrinsics on Linux and Windows. The optional AVX-512F GRU gates in
-  `cmake/ceva/gates-avx512.c` adapt Ceva's `src/common/avx2.c` to process
-  16 channels at once.
+  the C intrinsics on Linux and Windows. The optional AVX-512F GRU gates
+  and layer normalization in `cmake/ceva/gates-avx512.c` adapt Ceva's
+  `src/common/avx2.c` to process 16 channels at once.
   The Apache license is in `LICENSES/Apache-2.0.txt`.
   Distribute the combined plugin under GPLv3 using the plugin's
   GPL-2.0-or-later grant. Include `LICENSES/GPL-3.0.txt`, the notices, and

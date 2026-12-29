@@ -38,6 +38,24 @@ static int compare(int rows, int in_place) {
   return memcmp(expected, actual, sizeof(actual)) == 0;
 }
 
+static int compare_norm(int rows) {
+  float x[48 * 64 + 1], skip[48 * 64 + 1], scale[64], bias[64];
+  float expected[48 * 64 + 2] = {0}, actual[48 * 64 + 2] = {0};
+  for (int i = 0; i < 64; ++i) {
+    scale[i] = sample();
+    bias[i] = sample();
+  }
+  for (int i = 1; i <= rows * 64; ++i) {
+    // Include a constant row (zero variance) and a near-silent row.
+    x[i] = i <= 64 ? 1.0f : i <= 128 ? sample() * 1e-38f : sample();
+    skip[i] = sample();
+  }
+  dpdf_norm_residual_avx2(expected + 1, x + 1, skip + 1, scale, bias, 1e-5f,
+                          rows);
+  dpdfnet_norm_avx512(actual + 1, x + 1, skip + 1, scale, bias, 1e-5f, rows);
+  return memcmp(expected, actual, sizeof(actual)) == 0;
+}
+
 int main(void) {
   if (!dpdf_has_avx2() || !dpdfnet_use_avx512f())
     return 77;
@@ -51,6 +69,12 @@ int main(void) {
     if (!compare(1, 1) || !compare(40, 0) || !compare(48, 0)) {
       _mm_setcsr(saved);
       fprintf(stderr, "AVX-512F and AVX2 gates differ in mode %u\n", mode);
+      return 1;
+    }
+    if (!compare_norm(40) || !compare_norm(48)) {
+      _mm_setcsr(saved);
+      fprintf(stderr, "AVX-512F and AVX2 normalization differ in mode %u\n",
+              mode);
       return 1;
     }
   }

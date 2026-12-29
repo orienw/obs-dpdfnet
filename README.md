@@ -112,7 +112,7 @@ shasum -a 256 obs-dpdfnet-<version>-macos-arm64.zip
 Enabling **Show details** in the **Diagnostics** group displays processing measurements for the current run (not end-to-end microphone latency):
 
 - **Model info** shows the active model, inference backend, sample rates, and frame and hop sizes.
-- **CPU optimizations** lists the instructions Ceva uses with **Faster processing** on. On x64, AVX-VNNI and AVX-512 VNNI speed up integer dot products, and AVX-512F speeds up GRU gates. The filter selects each automatically when available.
+- **CPU optimizations** lists the instructions Ceva uses with **Faster processing** on. On x64, AVX-VNNI and AVX-512 VNNI speed up integer dot products, and AVX-512F speeds up GRU gates and layer normalization. The filter selects each automatically when available.
 - **Delay:** Model + STFT delay (excludes resampling and OBS buffering).
 - **Callback timing:** Slowest callback and missed deadlines. Resets on model, format, resampler, or reset changes; excludes passthrough.
 - **Fault counters:** Oversized packets, buffer-capacity hits, and timestamp jumps (kept until reset or model change). A timestamp jump is audio arriving ≥70 ms from where the previous packet ended (past OBS's timestamp-smoothing threshold), causing the filter to drop buffered audio and restart.
